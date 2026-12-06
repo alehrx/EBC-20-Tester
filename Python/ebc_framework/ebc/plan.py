@@ -361,16 +361,25 @@ def plan_test(test: TestDef, cell: Cell) -> Plan:
             notes.append("max_duration_s (%s) limits the whole cycle test."
                          % _fmt_s(test.max_duration_s))
 
-    elif t == "protocol":
+    elif t in ("protocol", "sequence"):
         repeat = max(int(raw.get("repeat", 1)), 1)
-        order = raw.get("order", ["discharge", "charge"])
-        dcfg, ccfg = raw.get("discharge"), raw.get("charge")
+        if t == "sequence":
+            from .runner import sequence_steps
+            phases = [(st["kind"], st) for st in sequence_steps(raw)]
+        else:
+            dcfg, ccfg = raw.get("discharge"), raw.get("charge")
+            phases = [(ph, dcfg if ph == "discharge" else ccfg)
+                      for ph in raw.get("order", ["discharge", "charge"])]
         for k in range(repeat):
             tag = " (cycle %d)" % (k + 1) if repeat > 1 else ""
-            for p, phase in enumerate(order):
-                m = lambda stage: {"stage": stage, "cycle_index": k,
-                                   "phase_index": p}
-                if phase == "discharge" and dcfg:
+            for p, (phase, cfg) in enumerate(phases):
+                m = lambda stage, k=k, p=p: {"stage": stage, "cycle_index": k,
+                                             "phase_index": p}
+                if phase == "rest" and cfg:
+                    segs.append(_rest("Rest" + tag, float(cfg["duration_s"]),
+                                      m("rest")))
+                elif phase == "discharge" and cfg:
+                    dcfg = cfg
                     raw_amps = cell.c_to_amps(float(dcfg["c_rate"]))
                     v_min = _quiet(_discharge_target_v, dcfg, "v_min", cell)
                     limit = dcfg.get("max_duration_s", test.max_duration_s)
@@ -395,8 +404,8 @@ def plan_test(test: TestDef, cell: Cell) -> Plan:
                             if "profile" in dcfg
                             else dst_profile(scale_a=raw_amps))]
                         seg = _profile_seg(steps, None, limit, m("discharge"),
-                                           "Profile%s" % tag, until_v=v_min,
-                                           cell=cell)
+                                           "DST profile%s" % tag,
+                                           until_v=v_min, cell=cell)
                     else:
                         raise ValueError("unknown discharge protocol: %s"
                                          % proto)
@@ -406,7 +415,8 @@ def plan_test(test: TestDef, cell: Cell) -> Plan:
                         segs.append(_rest("Rest after discharge" + tag,
                                           rest_after,
                                           m("rest_after_discharge")))
-                elif phase == "charge" and ccfg:
+                elif phase == "charge" and cfg:
+                    ccfg = cfg
                     i_cc = chg(cell.c_to_amps(float(ccfg["c_rate"])))
                     v_max = _quiet(_charge_target_v, ccfg, cell)
                     i_cut = (cell.c_to_amps(float(ccfg["cutoff_c"]))

@@ -41,6 +41,9 @@
     <label>Cell
       <select id="cell"></select>
     </label>
+    <label>Cells in parallel
+      <input id="parallel" type="number" min="1" max="50" step="1" value="1">
+    </label>
     <label>Test
       <select id="test"></select>
     </label>
@@ -129,23 +132,91 @@
 </section>
 
 <section id="tab-tests" class="panel hidden">
-  <div class="row">
-    <label>Start from
-      <select id="testbase"><option value="">(blank template)</option></select>
+  <section class="plist">
+    <div class="builder-head">
+      <b>Saved protocols</b>
+      <button type="button" id="pnew">+ New protocol</button>
+    </div>
+    <table id="plist"></table>
+    <p class="hint">Deleting or overwriting a protocol keeps a copy in
+      <code>config/tests/.trash</code>.</p>
+  </section>
+
+  <section class="builder" id="builder">
+    <div class="builder-head">
+      <b id="btitle">New protocol</b>
+      <span class="hint-inline">Add phases in the order they run. Currents are C-rates of the cell (or module) chosen at launch.</span>
+    </div>
+    <p id="bnote" class="hint warn" hidden></p>
+    <div class="row">
+      <label>Name (file name)
+        <input id="bname" type="text" placeholder="my_protocol">
+      </label>
+      <label>Repeat the whole list
+        <input id="brepeat" type="number" min="1" max="1000" step="1" value="1">
+      </label>
+      <label>Time limit per phase (h)
+        <input id="blimit" type="number" min="0.1" step="0.5" value="10">
+      </label>
+    </div>
+    <label class="full">Description
+      <input id="bdesc" type="text" placeholder="What this protocol is for">
     </label>
-    <button id="testload" class="secondary">Load</button>
-  </div>
-  <p class="hint">Saved to <code>config/tests/&lt;name&gt;.json</code>.
-    Currents are C-rates unless <code>"current_unit": "A"</code>. Negative is
-    discharge, positive is charge.</p>
-  <label class="full">File name (without .json)
-    <input id="testname" type="text" placeholder="my_test">
-  </label>
-  <textarea id="testjson" spellcheck="false" rows="22"></textarea>
-  <div class="row">
-    <button id="testsave">Save test</button>
-    <span id="testmsg" class="msg"></span>
-  </div>
+    <div class="addbar">
+      <span>Add phase:</span>
+      <button type="button" class="add k-charge" data-add="cccv">+ Charge CC-CV</button>
+      <button type="button" class="add k-charge" data-add="cc_charge">+ Charge CC</button>
+      <button type="button" class="add k-discharge" data-add="cc_dis">+ Discharge CC</button>
+      <button type="button" class="add k-discharge" data-add="pulse">+ Pulse discharge</button>
+      <button type="button" class="add k-discharge" data-add="dst">+ DST discharge</button>
+      <button type="button" class="add k-rest" data-add="rest">+ Rest</button>
+    </div>
+    <ol id="bsteps" class="bsteps"></ol>
+    <p id="bempty" class="hint">No phases yet. Add the first one with the buttons above.</p>
+
+    <section class="preview bpreview">
+      <div class="preview-head">
+        <b>Current profile</b>
+        <label class="inline">on
+          <select id="bcell"></select>
+        </label>
+        <label class="inline">x
+          <input id="bpar" type="number" min="1" max="50" step="1" value="1">
+          in parallel
+        </label>
+        <span id="btotal" class="ptotal"></span>
+      </div>
+      <svg id="bchart" viewBox="0 0 900 170" preserveAspectRatio="none"
+           role="img" aria-label="Planned current over time"></svg>
+      <div class="pkey">
+        <span class="sw sw-dis"></span>discharge
+        <span class="sw sw-chg"></span>charge
+        <span class="sw sw-rest"></span>rest
+        <span class="pkey-note">dashed = estimated length (ends on a voltage or current)</span>
+      </div>
+      <ul id="bnotes" class="pnotes"></ul>
+    </section>
+
+    <div class="row">
+      <button type="button" id="bsave">Save protocol</button>
+      <span id="bmsg" class="msg"></span>
+    </div>
+  </section>
+
+  <details id="advanced" class="advanced">
+    <summary>Advanced: edit the JSON by hand</summary>
+    <p class="hint">For protocols the builder cannot open. Currents are
+      C-rates unless <code>"current_unit": "A"</code>. Negative is discharge,
+      positive is charge.</p>
+    <label class="full">File name (without .json)
+      <input id="testname" type="text" placeholder="my_test">
+    </label>
+    <textarea id="testjson" spellcheck="false" rows="22"></textarea>
+    <div class="row">
+      <button id="testsave">Save JSON</button>
+      <span id="testmsg" class="msg"></span>
+    </div>
+  </details>
 </section>
 
 </main>

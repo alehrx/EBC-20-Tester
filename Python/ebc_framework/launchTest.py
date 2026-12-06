@@ -304,6 +304,9 @@ def main(argv=None):
                     help="continue an interrupted run from its checkpoint")
     ap.add_argument("--cell",
                     help="cell ID to use; overrides the test JSON's cell")
+    ap.add_argument("--parallel", type=int, default=None, metavar="N",
+                    help="number of cells connected in parallel (default 1): "
+                    "capacity and currents scale by N")
     ap.add_argument("--port", help="serial port of the EBC-A20 "
                     "(e.g. COM5, /dev/ttyUSB0, /dev/cu.usbserial-10; "
                     "see --list-ports)")
@@ -384,22 +387,30 @@ def main(argv=None):
         resume_state["saved_at_epoch"] = checkpoint.get(
             "saved_at_epoch", time.time())
         cell_id = checkpoint["cell_id"]
+        parallel = int(checkpoint.get("parallel", 1))
         if args.cell and args.cell.strip() != cell_id:
             ap.error("--cell cannot change the cell of a resumed run")
+        if args.parallel is not None and args.parallel != parallel:
+            ap.error("--parallel cannot change the module of a resumed run")
     else:
         test_path = resolve_test_path(args.test)
         cell_id = args.cell.strip() if args.cell else None
+        parallel = args.parallel if args.parallel is not None else 1
+        if parallel < 1:
+            ap.error("--parallel must be at least 1")
 
     test = TestDef.load(test_path)
     cell_id = cell_id or test.cell_id
     if not cell_id:
         ap.error("the test does not define a cell; select one with --cell CELL_ID")
     try:
-        cell = library.get(cell_id)
+        cell = library.get_module(cell_id, parallel)
     except KeyError as exc:
         ap.error(str(exc))
 
     print(f"Test:  {test.name}  (type={test.type})")
+    if cell.parallel > 1:
+        print(f"Module: {cell.parallel} x {cell.base_id} in parallel")
     print(f"Cell:  {cell.id}  {cell.nominal_capacity_ah} Ah  "
           f"window {cell.min_v}-{cell.max_v} V")
     print(f"Voltage hard stops: {cell.hard_min_v}-{cell.hard_max_v} V")
@@ -476,7 +487,8 @@ def main(argv=None):
             "version": 1,
             "complete": False,
             "test_path": os.path.abspath(test_path),
-            "cell_id": cell.id,
+            "cell_id": cell.base_id,
+            "parallel": cell.parallel,
             "csv_path": os.path.abspath(out),
             "runner_state": {"stage": "not_started", "csv_elapsed_s": 0.0},
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),

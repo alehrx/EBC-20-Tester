@@ -13,6 +13,9 @@ Supported test types:
   - "hppc"      : discharge pulse / rest, repeated until v_min (resistance/
                   relaxation characterization)
   - "rest"      : passive observation at zero applied current
+  - "sequence"  : any list of "steps" -- charge (cc_cv / cc), discharge
+                  (crate / hppc / dst) and rest -- in any order, repeated
+                  "repeat" times. What the page's protocol builder writes.
   - "protocol"  : composite [discharge (dst/hppc/crate) -> rest -> CC-CV
                   charge -> rest], repeated "repeat" times; either phase may
                   be omitted (JSON null) for a charge-only or discharge-only
@@ -524,6 +527,54 @@ class RecoveryRestController:
         return None
 
 
+SEQUENCE_KINDS = ("charge", "discharge", "rest")
+DISCHARGE_PROTOCOLS = ("crate", "hppc", "dst")
+CHARGE_PROTOCOLS = ("cc_cv", "cc")
+
+
+def sequence_steps(raw: dict) -> list[dict]:
+    """The steps of a "sequence" test, checked before anything runs.
+
+    Each step is {"kind": "charge" | "discharge" | "rest", ...} with the
+    same keys as the charge and discharge blocks of a "protocol" test, so
+    one cycle may hold any number of phases in any order.
+    """
+    steps = raw.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise ValueError('a sequence test needs a non-empty "steps" list')
+    for n, step in enumerate(steps, 1):
+        if not isinstance(step, dict):
+            raise ValueError(f"step {n} must be an object")
+        kind = step.get("kind")
+        if kind not in SEQUENCE_KINDS:
+            raise ValueError(f'step {n}: "kind" must be one of '
+                             f'{", ".join(SEQUENCE_KINDS)}')
+        if kind == "rest":
+            if float(step.get("duration_s", 0)) <= 0:
+                raise ValueError(f'step {n}: a rest needs "duration_s" > 0')
+            continue
+        if float(step.get("c_rate", 0)) <= 0:
+            raise ValueError(f'step {n}: "c_rate" must be greater than 0')
+        if kind == "charge":
+            proto = step.get("protocol", "cc_cv")
+            if proto not in CHARGE_PROTOCOLS:
+                raise ValueError(f'step {n}: charge "protocol" must be '
+                                 '"cc_cv" or "cc"')
+        else:
+            proto = step.get("protocol")
+            if proto not in DISCHARGE_PROTOCOLS:
+                raise ValueError(f'step {n}: discharge "protocol" must be '
+                                 '"crate", "hppc" or "dst"')
+            if proto == "hppc":
+                for key in ("pulse_s", "pulse_rest_s"):
+                    if float(step.get(key, 0)) <= 0:
+                        raise ValueError(f'step {n}: pulses need "{key}" > 0')
+            if proto == "dst" and "profile" in step:
+                if not step["profile"]:
+                    raise ValueError(f"step {n}: the DST profile is empty")
+    return steps
+
+
 def _run_protocol(test: "TestDef", cell: Cell, dev: EBCA20,
                   logger: DataLogger, resume_state: Optional[dict] = None,
                   progress: Optional[Callable[[dict, float], None]] = None
@@ -593,7 +644,7 @@ def _run_protocol(test: "TestDef", cell: Cell, dev: EBCA20,
             print(f"{stage.replace('_', ' ').title()} complete.")
             advance_offset()
 
-    def do_discharge(resuming_rest_s: float = 0.0,
+    def do_discharge(dcfg: dict, resuming_rest_s: float = 0.0,
                      resume_active_state: Optional[dict] = None) -> None:
         proto = dcfg["protocol"]
         amps = cell.c_to_amps(float(dcfg["c_rate"]))
@@ -658,7 +709,7 @@ def _run_protocol(test: "TestDef", cell: Cell, dev: EBCA20,
         rest(float(dcfg.get("rest_after_s", 0)), "rest_after_discharge",
              resuming_rest_s)
 
-    def do_charge(resuming_rest_s: float = 0.0,
+    def do_charge(ccfg: dict, resuming_rest_s: float = 0.0,
                   resume_active_state: Optional[dict] = None) -> None:
         proto = ccfg.get("protocol", "cc_cv")
         if proto not in ("cc_cv", "cc"):
@@ -690,6 +741,20 @@ def _run_protocol(test: "TestDef", cell: Cell, dev: EBCA20,
         rest(float(ccfg.get("rest_after_s", 0)), "rest_after_charge",
              resuming_rest_s)
 
+    # The phases of one cycle, as (kind, config). A "protocol" names its
+    # phases through "order"; a "sequence" lists them in "steps".
+    if test.type == "sequence":
+        phases = [(s["kind"], s) for s in sequence_steps(test.raw)]
+    else:
+        phases = []
+        for phase in order:
+            if phase == "discharge":
+                phases.append((phase, dcfg))
+            elif phase == "charge":
+                phases.append((phase, ccfg))
+            else:
+                raise ValueError(f"unknown protocol phase in order: {phase}")
+
     saved = resume_state or {}
     start_cycle = int(saved.get("cycle_index", 0))
     start_phase = int(saved.get("phase_index", 0))
@@ -700,31 +765,34 @@ def _run_protocol(test: "TestDef", cell: Cell, dev: EBCA20,
 
     for cycle_index in range(start_cycle, max(repeat, 1)):
         first_phase = start_phase if cycle_index == start_cycle else 0
-        for phase_index in range(first_phase, len(order)):
-            phase = order[phase_index]
+        for phase_index in range(first_phase, len(phases)):
+            phase, cfg = phases[phase_index]
             progress_state["cycle_index"] = cycle_index
             progress_state["phase_index"] = phase_index
             resume_rest_s = 0.0
             resume_active_state = None
             if cycle_index == start_cycle and phase_index == first_phase:
-                expected_rest = f"rest_after_{phase}"
+                expected_rest = ("rest" if phase == "rest"
+                                 else f"rest_after_{phase}")
                 if saved_stage == expected_rest:
                     resume_rest_s = saved_phase_elapsed + offline_elapsed
                 elif saved_stage == phase:
                     resume_active_state = saved
-            if phase == "discharge" and dcfg:
-                do_discharge(resume_rest_s, resume_active_state)
-            elif phase == "charge" and ccfg:
-                do_charge(resume_rest_s, resume_active_state)
-            elif phase not in ("discharge", "charge"):
-                raise ValueError(f"unknown protocol phase in order: {phase}")
+            if phase == "discharge" and cfg:
+                do_discharge(cfg, resume_rest_s, resume_active_state)
+            elif phase == "charge" and cfg:
+                do_charge(cfg, resume_rest_s, resume_active_state)
+            elif phase == "rest":
+                # A rest's elapsed time, as for the rests after a phase,
+                # includes the time spent stopped before a resume.
+                rest(float(cfg["duration_s"]), "rest", resume_rest_s)
 
             if state["abort"]:
                 return RunResult(test.name, cell.id, state["reason"],
                                  logger.rows)
 
             next_cycle, next_phase = cycle_index, phase_index + 1
-            if next_phase >= len(order):
+            if next_phase >= len(phases):
                 next_cycle, next_phase = cycle_index + 1, 0
             progress_state.update({
                 "cycle_index": next_cycle, "phase_index": next_phase,
@@ -1011,7 +1079,7 @@ def _run_test_body(test: TestDef, cell: Cell, dev: EBCA20,
                          on_sample=on_sample)
         return RunResult(test.name, cell.id, reason, logger.rows)
 
-    if t == "protocol":
+    if t in ("protocol", "sequence"):
         return _run_protocol(test, cell, dev, logger, resume_state,
                              save_progress)
 

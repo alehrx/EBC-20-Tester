@@ -10,7 +10,7 @@ capacity at runtime, so the same test definition works across cells.
 from __future__ import annotations
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .device import SafetyLimits
 
@@ -35,6 +35,10 @@ class Cell:
     hard_max_v: float
     hard_min_v: float
     charge_taper_a: float
+    # cells of this type connected in parallel (1 = a single cell), and the
+    # id of the single-cell definition this was built from
+    parallel: int = 1
+    base_id: str = ""
 
     @classmethod
     def from_dict(cls, d: dict) -> "Cell":
@@ -60,6 +64,35 @@ class Cell:
             hard_min_v=float(s.get("hard_min_v", v["min_v"] - 0.05)),
             charge_taper_a=float(s.get("charge_taper_a",
                                        0.02 * float(d["nominal_capacity_ah"]))),
+        )
+
+    def in_parallel(self, n: int) -> "Cell":
+        """
+        The module made of n of these cells in parallel.
+
+        Voltages stay those of one cell; capacity, every current rating and
+        the charge taper scale by n, so a C-rate means the same per cell.
+        """
+        n = int(n)
+        if n < 1:
+            raise ValueError("number of parallel cells must be at least 1")
+        if self.parallel != 1:
+            raise ValueError("this cell is already a parallel module")
+        if n == 1:
+            return replace(self, base_id=self.id)
+        return replace(
+            self,
+            id=f"{self.id}_{n}P",
+            description=(f"{n} x {self.description} in parallel"
+                         if self.description else f"{n} cells in parallel"),
+            nominal_capacity_ah=self.nominal_capacity_ah * n,
+            max_charge_a=self.max_charge_a * n,
+            max_discharge_a=self.max_discharge_a * n,
+            standard_charge_a=self.standard_charge_a * n,
+            standard_discharge_a=self.standard_discharge_a * n,
+            charge_taper_a=self.charge_taper_a * n,
+            parallel=n,
+            base_id=self.id,
         )
 
     def c_to_amps(self, c_rate: float) -> float:
@@ -112,6 +145,10 @@ class CellLibrary:
                 f"cell '{cell_id}' not found in {self.directory}. "
                 f"Available: {', '.join(sorted(self._cells)) or '(none)'}")
         return self._cells[cell_id]
+
+    def get_module(self, cell_id: str, parallel: int = 1) -> Cell:
+        """The cell, or n of them in parallel."""
+        return self.get(cell_id).in_parallel(parallel)
 
     def ids(self) -> list[str]:
         return sorted(self._cells)

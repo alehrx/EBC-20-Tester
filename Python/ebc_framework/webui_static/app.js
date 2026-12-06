@@ -79,6 +79,8 @@ async function bootstrap() {
   });
   const savedCell = recall("cell");
   if (savedCell && CELLS.some((c) => c.id === savedCell)) cell.value = savedCell;
+  const savedPar = parseInt(recall("parallel"), 10);
+  $("parallel").value = savedPar >= 1 && savedPar <= 50 ? savedPar : 1;
 
   const test = $("test");
   test.innerHTML = "";
@@ -92,7 +94,8 @@ async function bootstrap() {
   if (savedTest && TESTS.some((t) => t.value === savedTest)) test.value = savedTest;
 
   fillBase($("cellbase"), CELLS.map((c) => c.id));
-  fillBase($("testbase"), TESTS.map((t) => t.value));
+  renderProtocolList();
+  fillBuilderCells();
   describeTest();
   loadPreview();
 }
@@ -109,16 +112,41 @@ function fillBase(sel, names) {
   sel.value = keep;
 }
 
+// Number of cells in parallel, or 0 when the box holds no valid number.
+function parallelCount() {
+  const n = Number($("parallel").value);
+  return Number.isInteger(n) && n >= 1 && n <= 50 ? n : 0;
+}
+
+// The selected cell as the module actually connected: n cells in parallel
+// have n times the capacity, at the voltage of one cell.
+function selectedModule() {
+  const c = CELLS.find((x) => x.id === $("cell").value);
+  const n = parallelCount();
+  if (!c || !n) return null;
+  return {
+    id: n > 1 ? c.id + "_" + n + "P" : c.id,
+    cell: c.id, n: n,
+    capacity_ah: c.capacity_ah * n,
+    min_v: c.min_v, max_v: c.max_v,
+  };
+}
+
 function describeTest() {
   const t = TESTS.find((x) => x.value === $("test").value);
-  const c = CELLS.find((x) => x.id === $("cell").value);
+  const m = selectedModule();
   const hint = $("testhint");
   hint.classList.remove("warn");
+  if (!parallelCount()) {
+    hint.classList.add("warn");
+    return (hint.textContent = "Cells in parallel must be a whole number from 1 to 50.");
+  }
   if (!t) return (hint.textContent = "");
   const parts = [];
   if (t.description) parts.push(t.description);
-  if (c) parts.push("Runs on " + c.id + ": 1C = " + c.capacity_ah.toFixed(3) + " A.");
-  if (t.cell && c && t.cell !== c.id) {
+  if (m) parts.push("Runs on " + (m.n > 1 ? m.n + " x " + m.cell + " in parallel (" + m.capacity_ah.toFixed(3) + " Ah)" : m.cell) +
+    ": 1C = " + m.capacity_ah.toFixed(3) + " A.");
+  if (t.cell && m && t.cell !== m.cell) {
     parts.push('This file was written for "' + t.cell + '"; your selection overrides it.');
     hint.classList.add("warn");
   }
@@ -126,6 +154,10 @@ function describeTest() {
 }
 $("test").onchange = () => { remember("test", $("test").value); describeTest(); loadPreview(); };
 $("cell").onchange = () => { remember("cell", $("cell").value); describeTest(); loadPreview(); };
+$("parallel").oninput = () => {
+  if (parallelCount()) remember("parallel", String(parallelCount()));
+  describeTest(); loadPreview();
+};
 $("port").onchange = () => remember("port", $("port").value);
 
 /* ---------------- port + run ---------------- */
@@ -142,25 +174,39 @@ $("disconnect").onclick = () => post("/api/close").catch(() => {});
 
 $("start").onclick = async () => {
   const t = $("test").value;
-  const c = CELLS.find((x) => x.id === $("cell").value);
+  const c = selectedModule();
+  if (!parallelCount()) return flash($("status"), "Cells in parallel must be a whole number from 1 to 50.", true);
   if (!t || !c) return flash($("status"), "Choose a cell and a test first.", true);
   const msg = [
     "Start this test?",
     "",
     "Test:  " + t,
-    "Cell:  " + c.id + "  (" + c.capacity_ah + " Ah, " + c.min_v + "-" + c.max_v + " V)",
-    "1C on this cell = " + c.capacity_ah.toFixed(3) + " A",
+    "Cell:  " + c.cell + "  x " + c.n + " in parallel",
+    "Module:  " + c.capacity_ah.toFixed(3) + " Ah, " + c.min_v + "-" + c.max_v + " V",
+    "1C on this module = " + c.capacity_ah.toFixed(3) + " A",
     "Port:  " + $("port").value,
     "Data:  " + ($("save").checked ? "saved to CSV" : "NOT saved"),
     "",
-    "Check that the cell above is the one actually connected.",
+    "Check that the cell and the number in parallel match what is connected.",
     "This drives real current. Never leave a charging cell unattended.",
   ].join("\n");
   if (!confirm(msg)) return;
+  // Second, separate check: a wrong cell or parallel count scales every
+  // current, so the three choices are restated on their own.
+  const msg2 = [
+    "SECOND CHECK - please read again:",
+    "",
+    "Protocol:            " + t,
+    "Cell:                " + c.cell,
+    "Cells in parallel:   " + c.n + (c.n > 1 ? "   (module " + c.capacity_ah.toFixed(3) + " Ah)" : "   (single cell)"),
+    "",
+    "Is this exactly what is connected to the tester?",
+  ].join("\n");
+  if (!confirm(msg2)) return;
   samples = [];
   since = 0;
   try {
-    await post("/api/start", { test: t, cell: c.id, save: $("save").checked });
+    await post("/api/start", { test: t, cell: c.cell, parallel: c.n, save: $("save").checked });
   } catch (e) {
     flash($("status"), e.message, true);
   }
@@ -371,11 +417,12 @@ function fmtDur(sec) {
 }
 
 async function loadPreview() {
-  const t = $("test").value, c = $("cell").value;
+  const t = $("test").value, c = $("cell").value, n = parallelCount();
   if (!t || !c) return;
   const seq = ++previewSeq;
+  if (!n) { PLAN = null; PLAN_ERR = "cells in parallel must be a whole number from 1 to 50"; if (!running) renderPlan(PLAN, null, PLAN_ERR); return; }
   try {
-    const p = await api("/api/plan?test=" + encodeURIComponent(t) + "&cell=" + encodeURIComponent(c));
+    const p = await api("/api/plan?test=" + encodeURIComponent(t) + "&cell=" + encodeURIComponent(c) + "&parallel=" + n);
     if (seq !== previewSeq) return;        // a newer selection already won
     PLAN = p; PLAN_ERR = "";
   } catch (e) {
@@ -420,7 +467,7 @@ function renderPlan(plan, prog, err) {
   $("pnotes").innerHTML = plan.notes.map((n) => "<li>" + esc(n) + "</li>").join("");
 }
 
-function drawPlanChart(plan, prog) {
+function drawPlanChart(plan, prog, svgId = "pchart") {
   const W2 = 900, H2 = 170, L = 56, R = 12, T = 10, B = 24;
   const total = Math.max(plan.total_s, 1);
   const pts = plan.points;
@@ -468,7 +515,7 @@ function drawPlanChart(plan, prog) {
     parts.push('<text x="' + xn.toFixed(1) + '" y="' + (H2 - 8) +
       '" text-anchor="middle" font-size="11" font-weight="700" fill="var(--accent)">now</text>');
   }
-  $("pchart").innerHTML = parts.join("");
+  $(svgId).innerHTML = parts.join("");
 }
 
 /* ---------------- progress bar ---------------- */
@@ -547,6 +594,7 @@ const TEST_TEMPLATE = {
 
 $("celljson").value = JSON.stringify(CELL_TEMPLATE, null, 2);
 $("testjson").value = JSON.stringify(TEST_TEMPLATE, null, 2);
+$("testname").value = TEST_TEMPLATE.name;
 
 async function loadDefinition(kind, nameSel, nameBox, area, msg) {
   const name = $(nameSel).value;
@@ -587,10 +635,427 @@ function setMsg(id, text, bad) {
   el.className = "msg " + (bad ? "bad" : "ok");
 }
 
+/* ---------------- saved protocols ---------------- */
+
+let EDITING = null;      // file name of the protocol open in the builder, or null
+
+function renderProtocolList() {
+  const rows = ["<tr><th>Protocol</th><th>Type</th><th>Description</th><th></th></tr>"];
+  TESTS.forEach((t) => {
+    rows.push('<tr' + (t.value === EDITING ? ' class="editing"' : "") + "><td><b>" + esc(t.value) + "</b></td>" +
+      '<td><span class="tag">' + esc(t.type) + "</span></td>" +
+      '<td class="desc">' + esc(t.description || "") + "</td>" +
+      '<td class="acts"><button type="button" class="secondary" data-edit="' + esc(t.value) + '">Edit</button>' +
+      '<button type="button" class="danger" data-delete="' + esc(t.value) + '">Delete</button></td></tr>');
+  });
+  if (!TESTS.length) rows.push('<tr><td colspan="4" class="desc">No protocols yet.</td></tr>');
+  $("plist").innerHTML = rows.join("");
+}
+
+$("plist").addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.edit) return editProtocol(b.dataset.edit);
+  if (b.dataset.delete) {
+    const name = b.dataset.delete;
+    if (!confirm('Delete the protocol "' + name + '"?\n\nA copy is kept in config/tests/.trash.')) return;
+    try {
+      await post("/api/delete-test", { name: name });
+      if (EDITING === name) newProtocol();
+      await bootstrap();
+      setMsg("bmsg", 'Deleted "' + name + '".', false);
+    } catch (err) {
+      setMsg("bmsg", err.message, true);
+    }
+  }
+});
+
+async function editProtocol(name) {
+  let j;
+  try {
+    j = (await api("/api/definition?kind=test&name=" + encodeURIComponent(name))).json;
+  } catch (e) {
+    return setMsg("bmsg", e.message, true);
+  }
+  // The JSON editor always gets the file as it is.
+  $("testjson").value = JSON.stringify(j, null, 2);
+  $("testname").value = name.split("/").pop();
+  setMsg("testmsg", "", false);
+  const r = toBuilder(j);
+  if (r.error) {
+    newProtocol();
+    $("advanced").open = true;
+    setMsg("testmsg", 'The builder cannot open "' + name + '": ' + r.error + ". Edit it here instead.", true);
+    $("advanced").scrollIntoView({ behavior: "smooth" });
+    return;
+  }
+  $("advanced").open = false;
+  EDITING = name;
+  BSTEPS = r.steps;
+  BEXTRA = r.extra;
+  $("bname").value = name.split("/").pop();
+  $("bdesc").value = j.description || "";
+  $("brepeat").value = j.repeat || 1;
+  $("blimit").value = j.type !== "rest" && j.max_duration_s ? +(j.max_duration_s / 3600).toFixed(2) : 10;
+  $("btitle").textContent = "Editing: " + name;
+  const note = $("bnote");
+  note.hidden = !r.converted;
+  note.textContent = r.converted
+    ? 'This protocol was written in the older "' + j.type + '" format. Saving it here rewrites it in the builder ' +
+      "format with the same phases; the original is kept in config/tests/.trash."
+    : "";
+  setMsg("bmsg", "", false);
+  renderProtocolList();
+  renderBuilder();
+  $("builder").scrollIntoView({ behavior: "smooth" });
+}
+
+function newProtocol() {
+  EDITING = null;
+  BSTEPS = [];
+  BEXTRA = {};
+  $("bname").value = "";
+  $("bdesc").value = "";
+  $("brepeat").value = 1;
+  $("blimit").value = 10;
+  $("btitle").textContent = "New protocol";
+  $("bnote").hidden = true;
+  renderProtocolList();
+  renderBuilder();
+}
+
+$("pnew").onclick = () => {
+  if (BSTEPS.length && !confirm("Start a new protocol? Unsaved changes in the builder are lost.")) return;
+  newProtocol();
+  setMsg("bmsg", "", false);
+  $("builder").scrollIntoView({ behavior: "smooth" });
+};
+
+/* ---------------- protocol builder ---------------- */
+
+// USABC Dynamic Stress Test: 20 steps, 360 s, as percent of the peak.
+// Negative = discharge, positive = charge (regenerative braking).
+const DST_PROFILE = [
+  [0, 16], [-12.5, 28], [-25, 12], [12.5, 8], [0, 16], [-12.5, 24], [-25, 12],
+  [12.5, 8], [0, 16], [-12.5, 24], [-25, 12], [12.5, 8], [0, 16], [-12.5, 36],
+  [-100, 8], [-62.5, 24], [25, 8], [-25, 32], [50, 8], [0, 44],
+].map(([c, d]) => ({ current: c, duration_s: d }));
+
+// Fields: [key, label, input step, optional]. An empty optional voltage or
+// cutoff means "the cell's own value", exactly as the runner reads it.
+const LIMIT = ["limit_min", "Stop after (min)", 1, true];
+const PHASES = {
+  cccv: { title: "Charge CC-CV", cls: "k-charge",
+    make: () => ({ c_rate: 1, cutoff_c: 0.05 }),
+    fields: [["c_rate", "C-rate", 0.01], ["v_max", "V max", 0.01, true], ["cutoff_c", "Stop at current (C)", 0.01, true], LIMIT],
+    say: (s) => "Charge at " + s.c_rate + "C to " + volts(s.v_max, "max") + ", then hold it until the current falls to " +
+      (s.cutoff_c ? s.cutoff_c + "C" : "the cell's taper current") + limitText(s) + "." },
+  cc_charge: { title: "Charge CC (no CV)", cls: "k-charge",
+    make: () => ({ c_rate: 1 }),
+    fields: [["c_rate", "C-rate", 0.01], ["v_max", "V max", 0.01, true], LIMIT],
+    say: (s) => "Charge at " + s.c_rate + "C and stop as soon as the voltage reaches " + volts(s.v_max, "max") + limitText(s) + "." },
+  cc_dis: { title: "Discharge CC", cls: "k-discharge",
+    make: () => ({ c_rate: 1 }),
+    fields: [["c_rate", "C-rate", 0.01], ["v_min", "V min", 0.01, true], LIMIT],
+    say: (s) => "Discharge at " + s.c_rate + "C until " + volts(s.v_min, "min") + limitText(s) + "." },
+  pulse: { title: "Pulse discharge", cls: "k-discharge",
+    make: () => ({ c_rate: 1, pulse_s: 60, pulse_rest_s: 600 }),
+    fields: [["c_rate", "C-rate", 0.01], ["pulse_s", "Pulse (s)", 1], ["pulse_rest_s", "Rest between (s)", 1], ["v_min", "V min", 0.01, true], LIMIT],
+    say: (s) => s.pulse_s + " s pulses at " + s.c_rate + "C with " + s.pulse_rest_s +
+      " s rest between them, until " + volts(s.v_min, "min") + limitText(s) + "." },
+  dst: { title: "DST discharge", cls: "k-discharge",
+    make: () => ({ c_rate: 1 }),
+    fields: [["c_rate", "Peak C-rate", 0.01], ["v_min", "V min", 0.01, true], LIMIT],
+    say: (s) => (s.builtin ? "Older built-in staircase (not the standard DST), peak " + s.c_rate + "C"
+      : "DST cycle (360 s, peak " + s.c_rate + "C discharge, regen up to " + +(s.c_rate / 2).toFixed(3) + "C charge)") +
+      " repeated until " + volts(s.v_min, "min") + limitText(s) + "." },
+  rest: { title: "Rest", cls: "k-rest",
+    make: () => ({ minutes: 60 }),
+    fields: [["minutes", "Duration (min)", 1]],
+    say: (s) => "Zero current for " + s.minutes + " min." },
+};
+
+const blank = (v) => v === undefined || v === null || v === "";
+const volts = (v, which) => (blank(v) ? "the cell's " + which + " voltage" : v + " V");
+const limitText = (s) => (blank(s.limit_min) ? "" : " (or " + s.limit_min + " min, whichever comes first)");
+
+let BSTEPS = [];   // [{type, ...values}]
+let BEXTRA = {};   // other top-level keys of the file being edited, kept as they are
+
+// Builder phase -> the runner's "sequence" step.
+function stepToJson(s) {
+  const o = {};
+  const put = (k, v) => { if (!blank(v)) o[k] = v; };
+  switch (s.type) {
+    case "cccv": Object.assign(o, { kind: "charge", protocol: "cc_cv", c_rate: s.c_rate }); put("v_max", s.v_max); put("cutoff_c", s.cutoff_c); break;
+    case "cc_charge": Object.assign(o, { kind: "charge", protocol: "cc", c_rate: s.c_rate }); put("v_max", s.v_max); break;
+    case "cc_dis": Object.assign(o, { kind: "discharge", protocol: "crate", c_rate: s.c_rate }); put("v_min", s.v_min); break;
+    case "pulse": Object.assign(o, { kind: "discharge", protocol: "hppc", c_rate: s.c_rate, pulse_s: s.pulse_s,
+      pulse_rest_s: s.pulse_rest_s }); put("v_min", s.v_min); break;
+    case "dst": Object.assign(o, { kind: "discharge", protocol: "dst", c_rate: s.c_rate }); put("v_min", s.v_min);
+      if (!s.builtin) o.profile = s.profile || DST_PROFILE; break;
+    case "rest": return { kind: "rest", duration_s: Math.round(s.minutes * 60) };
+  }
+  if (!blank(s.limit_min)) o.max_duration_s = Math.round(s.limit_min * 60);
+  return o;
+}
+
+// A "sequence" step -> builder phase, or null when the builder cannot show it.
+function stepFromJson(j) {
+  if (!j || typeof j !== "object") return null;
+  const lim = j.max_duration_s ? { limit_min: +(j.max_duration_s / 60).toFixed(3) } : {};
+  if (j.kind === "rest") return { type: "rest", minutes: +(j.duration_s / 60).toFixed(3) };
+  if (j.kind === "charge") {
+    if ((j.protocol || "cc_cv") === "cc") return Object.assign({ type: "cc_charge", c_rate: j.c_rate, v_max: j.v_max }, lim);
+    return Object.assign({ type: "cccv", c_rate: j.c_rate, v_max: j.v_max, cutoff_c: j.cutoff_c }, lim);
+  }
+  if (j.kind === "discharge") {
+    if (j.protocol === "crate") return Object.assign({ type: "cc_dis", c_rate: j.c_rate, v_min: j.v_min }, lim);
+    if (j.protocol === "hppc") return Object.assign({ type: "pulse", c_rate: j.c_rate, pulse_s: j.pulse_s,
+      pulse_rest_s: j.pulse_rest_s, v_min: j.v_min }, lim);
+    if (j.protocol === "dst") return Object.assign({ type: "dst", c_rate: j.c_rate, v_min: j.v_min,
+      profile: j.profile, builtin: !j.profile }, lim);
+  }
+  return null;
+}
+
+// Any saved protocol -> builder phases. Older formats are turned into the
+// same phases the runner would execute for them.
+const LEGACY_KEYS = ["name", "type", "description", "repeat", "max_duration_s", "steps", "order", "discharge",
+  "charge", "current", "pulse_current", "pulse_s", "rest_s", "v_min", "v_cutoff", "profile"];
+
+function toBuilder(j) {
+  if (!j || typeof j !== "object") return { error: "not a protocol" };
+  if (j.current_unit && String(j.current_unit).toUpperCase() === "A")
+    return { error: "its currents are in amps, and the builder works in C-rates" };
+  const withRest = (kind, cfg) => {
+    const out = [Object.assign({ kind: kind }, cfg)];
+    delete out[0].rest_after_s;
+    if (Number(cfg.rest_after_s) > 0) out.push({ kind: "rest", duration_s: Number(cfg.rest_after_s) });
+    return out;
+  };
+  // A stand-alone discharge or pulse test ends with a recovery rest.
+  const recovery = () => {
+    const r = j.voltage_cutoff_rest_s === undefined ? 600 : Number(j.voltage_cutoff_rest_s);
+    return r > 0 ? [{ kind: "rest", duration_s: r }] : [];
+  };
+  let raw, converted = true;
+  switch (j.type) {
+    case "sequence": raw = j.steps || []; converted = false; break;
+    case "protocol":
+      raw = [];
+      (j.order || ["discharge", "charge"]).forEach((p) => { if (j[p]) raw = raw.concat(withRest(p, j[p])); });
+      break;
+    case "charge":
+      raw = j.charge && typeof j.charge === "object" ? withRest("charge", j.charge)
+        : [{ kind: "charge", protocol: "cc_cv", c_rate: j.current }];
+      break;
+    case "discharge":
+      raw = [{ kind: "discharge", protocol: "crate", c_rate: j.current, v_min: j.v_cutoff }].concat(recovery());
+      break;
+    case "hppc":
+      raw = [{ kind: "discharge", protocol: "hppc", c_rate: j.pulse_current, pulse_s: j.pulse_s,
+        pulse_rest_s: j.rest_s, v_min: j.v_min }].concat(recovery());
+      break;
+    case "rest":
+      raw = [{ kind: "rest", duration_s: j.max_duration_s }];
+      break;
+    default:
+      return { error: 'a "' + j.type + '" test is not something the builder can show' };
+  }
+  const steps = raw.map(stepFromJson);
+  if (!steps.length) return { error: "it has no phases" };
+  if (steps.some((x) => !x)) return { error: "one of its phases is not a kind the builder knows" };
+  const extra = {};
+  Object.keys(j).forEach((k) => { if (!LEGACY_KEYS.includes(k)) extra[k] = j[k]; });
+  if (converted) delete extra.voltage_cutoff_rest_s;
+  return { steps: steps, extra: extra, converted: converted };
+}
+
+function builderJson() {
+  const limitH = Number($("blimit").value);
+  const o = Object.assign({ sample_period_s: 1 }, BEXTRA, {
+    name: $("bname").value.trim() || "my_protocol",
+    type: "sequence",
+    description: $("bdesc").value.trim(),
+    max_duration_s: limitH > 0 ? Math.round(limitH * 3600) : 36000,
+    current_unit: "C",
+    repeat: Math.max(1, Math.round(Number($("brepeat").value) || 1)),
+    steps: BSTEPS.map(stepToJson),
+  });
+  if (!o.description) delete o.description;
+  return o;
+}
+
+// What is wrong with a phase, or "" when nothing is.
+function stepProblem(s) {
+  for (const [key, label, , optional] of PHASES[s.type].fields) {
+    if (optional && blank(s[key])) continue;
+    if (!(Number(s[key]) > 0)) return label + " must be a number above 0" + (optional ? ", or empty." : ".");
+  }
+  if (s.c_rate > 5) return "C-rate above 5C: check this is intended.";
+  if (!blank(s.v_max) && (s.v_max < 2 || s.v_max > 4.5)) return "V max " + s.v_max + " V is outside 2-4.5 V.";
+  if (!blank(s.v_min) && (s.v_min < 1.5 || s.v_min > 4.2)) return "V min " + s.v_min + " V is outside 1.5-4.2 V.";
+  return "";
+}
+
+function renderBuilder() {
+  const list = $("bsteps");
+  list.innerHTML = "";
+  BSTEPS.forEach((s, i) => {
+    const def = PHASES[s.type];
+    const li = document.createElement("li");
+    li.className = "bstep " + def.cls;
+    const fields = def.fields.map(([key, label, stepv, optional]) =>
+      "<label>" + esc(label) + '<input type="number" min="0" step="' + stepv + '" data-i="' + i +
+      '" data-k="' + key + '" value="' + (blank(s[key]) ? "" : s[key]) + '"' +
+      (optional ? ' placeholder="' + (key === "limit_min" ? "none" : "cell's") + '"' : "") + "></label>").join("");
+    const problem = stepProblem(s);
+    li.innerHTML =
+      '<div class="bstep-head"><span class="num">' + (i + 1) + ".</span><b>" + esc(def.title) + "</b>" +
+      (s.type === "dst" && s.profile && JSON.stringify(s.profile) !== JSON.stringify(DST_PROFILE)
+        ? '<span class="hint-inline">custom profile kept from the file</span>' : "") +
+      '<span class="tools">' +
+      '<button type="button" data-mv="-1" data-i="' + i + '" title="Move up"' + (i === 0 ? " disabled" : "") + ">↑</button>" +
+      '<button type="button" data-mv="1" data-i="' + i + '" title="Move down"' + (i === BSTEPS.length - 1 ? " disabled" : "") + ">↓</button>" +
+      '<button type="button" data-dup="' + i + '" title="Duplicate">⧉</button>' +
+      '<button type="button" data-del="' + i + '" title="Remove">✕</button></span></div>' +
+      '<div class="bstep-fields">' + fields + "</div>" +
+      '<div class="bstep-say' + (problem ? " bad" : "") + '">' + esc(problem || def.say(s)) + "</div>";
+    list.appendChild(li);
+  });
+  $("bempty").hidden = BSTEPS.length > 0;
+  schedulePreview();
+}
+
+document.querySelectorAll("[data-add]").forEach((b) => {
+  b.onclick = () => {
+    const type = b.dataset.add;
+    BSTEPS.push(Object.assign({ type: type }, PHASES[type].make()));
+    renderBuilder();
+  };
+});
+
+$("bsteps").addEventListener("input", (e) => {
+  const el = e.target;
+  if (el.dataset.k === undefined) return;
+  const s = BSTEPS[+el.dataset.i];
+  s[el.dataset.k] = el.value === "" ? "" : Number(el.value);
+  // Update the sentence without rebuilding the inputs, so the cursor stays
+  // where the user is typing.
+  const say = el.closest(".bstep").querySelector(".bstep-say");
+  const problem = stepProblem(s);
+  say.textContent = problem || PHASES[s.type].say(s);
+  say.className = "bstep-say" + (problem ? " bad" : "");
+  schedulePreview();
+});
+
+$("bsteps").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.mv) {
+    const i = +b.dataset.i, j = i + Number(b.dataset.mv);
+    [BSTEPS[i], BSTEPS[j]] = [BSTEPS[j], BSTEPS[i]];
+  } else if (b.dataset.dup !== undefined) {
+    const i = +b.dataset.dup;
+    BSTEPS.splice(i + 1, 0, JSON.parse(JSON.stringify(BSTEPS[i])));
+  } else if (b.dataset.del !== undefined) {
+    BSTEPS.splice(+b.dataset.del, 1);
+  } else return;
+  renderBuilder();
+});
+
+["brepeat", "blimit"].forEach((id) => $(id).addEventListener("input", schedulePreview));
+
+/* ---- live preview of the protocol being built ---- */
+
+function fillBuilderCells() {
+  const sel = $("bcell"), keep = sel.value || $("cell").value;
+  sel.innerHTML = "";
+  CELLS.forEach((c) => {
+    const o = document.createElement("option");
+    o.value = c.id;
+    o.textContent = c.id + " (" + c.capacity_ah + " Ah)";
+    sel.appendChild(o);
+  });
+  if (CELLS.some((c) => c.id === keep)) sel.value = keep;
+}
+$("bcell").onchange = schedulePreview;
+$("bpar").oninput = schedulePreview;
+
+let previewTimer = null, bpreviewSeq = 0;
+function schedulePreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(builderPreview, 350);
+}
+
+function builderMessage(text) {
+  $("bchart").innerHTML = '<text x="450" y="90" text-anchor="middle" fill="currentColor" opacity=".55" font-size="13">' +
+    esc(text) + "</text>";
+  $("btotal").textContent = "";
+  $("bnotes").innerHTML = "";
+}
+
+async function builderPreview() {
+  if (!BSTEPS.length) return builderMessage("Add phases to see the current profile");
+  const bad = BSTEPS.findIndex((s) => stepProblem(s) && !/check this|outside/.test(stepProblem(s)));
+  if (bad >= 0) return builderMessage("Phase " + (bad + 1) + ": " + stepProblem(BSTEPS[bad]));
+  if (!$("bcell").value) return builderMessage("Add a cell in the Cells tab to see the preview");
+  const seq = ++bpreviewSeq;
+  try {
+    const plan = await post("/api/plan-draft", { json: builderJson(), cell: $("bcell").value,
+      parallel: Number($("bpar").value) || 1 });
+    if (seq !== bpreviewSeq) return;
+    drawPlanChart(plan, null, "bchart");
+    $("btotal").textContent = (plan.exact ? "Total " : "Total ≈ ") + fmtDur(plan.total_s);
+    $("bnotes").innerHTML = plan.notes.map((n) => "<li>" + esc(n) + "</li>").join("");
+  } catch (e) {
+    if (seq === bpreviewSeq) builderMessage("Preview not available: " + e.message);
+  }
+}
+
+/* ---- saving ---- */
+
+$("bsave").onclick = async () => {
+  if (!BSTEPS.length) return setMsg("bmsg", "Add at least one phase first.", true);
+  const bad = BSTEPS.findIndex((s) => stepProblem(s) && !/check this|outside/.test(stepProblem(s)));
+  if (bad >= 0) return setMsg("bmsg", "Phase " + (bad + 1) + ": " + stepProblem(BSTEPS[bad]), true);
+  const name = $("bname").value.trim();
+  if (!name) return setMsg("bmsg", "Give the protocol a name first.", true);
+  const exists = TESTS.some((t) => t.value === name);
+  if (exists && name !== EDITING &&
+      !confirm('A protocol named "' + name + '" already exists. Replace it?\n\nThe old one is kept in config/tests/.trash.')) return;
+  const warn = BSTEPS.map((s, i) => [i, stepProblem(s)]).filter(([, p]) => p);
+  if (warn.length && !confirm("Please check:\n\n" + warn.map(([i, p]) => "Phase " + (i + 1) + ": " + p).join("\n") +
+      "\n\nSave anyway?")) return;
+  try {
+    const json = builderJson();
+    await post("/api/definition", { kind: "test", name: name, json: json });
+    EDITING = name;
+    $("btitle").textContent = "Editing: " + name;
+    $("bnote").hidden = true;
+    $("testjson").value = JSON.stringify(json, null, 2);
+    $("testname").value = name;
+    await bootstrap();
+    setMsg("bmsg", 'Saved "' + name + '". It is in the Test list on the Run tab.', false);
+  } catch (e) {
+    setMsg("bmsg", e.message, true);
+  }
+};
+
+/* ---- the JSON editor (Advanced) ---- */
+
+$("testsave").onclick = async () => {
+  const name = $("testname").value.trim();
+  if (TESTS.some((t) => t.value === name) && name !== EDITING &&
+      !confirm('A protocol named "' + name + '" already exists. Replace it?\n\nThe old one is kept in config/tests/.trash.')) return;
+  await saveDefinition("test", "testname", "testjson", "testmsg");
+};
+
 $("cellload").onclick = () => loadDefinition("cell", "cellbase", "cellname", "celljson", "cellmsg");
-$("testload").onclick = () => loadDefinition("test", "testbase", "testname", "testjson", "testmsg");
 $("cellsave").onclick = () => saveDefinition("cell", "cellname", "celljson", "cellmsg");
-$("testsave").onclick = () => saveDefinition("test", "testname", "testjson", "testmsg");
+
+renderBuilder();
 
 window.addEventListener("beforeunload", (e) => {
   if (running) {

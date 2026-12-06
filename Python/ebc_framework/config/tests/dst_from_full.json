@@ -1,0 +1,40 @@
+{
+  "name": "dst_from_full",
+  "type": "sequence",
+  "description": "Full CC-CV charge, rest, small 1C discharge to leave room for the DST regen pulses, then the standard DST cycle (peak 1C) repeated until v_min, then rest",
+  "sample_period_s": 1,
+  "max_duration_s": 36000,
+  "current_unit": "C",
+  "repeat": 1,
+  "steps": [
+    {"kind": "charge", "protocol": "cc_cv", "c_rate": 1, "v_max": 4.2, "cutoff_c": 0.05},
+    {"kind": "rest", "duration_s": 3600},
+    {"kind": "discharge", "protocol": "crate", "c_rate": 1, "v_min": 3.0, "max_duration_s": 180},
+    {"kind": "rest", "duration_s": 600},
+    {"kind": "discharge", "protocol": "dst", "c_rate": 1, "v_min": 3.0,
+     "profile": [
+       {"current": 0, "duration_s": 16},
+       {"current": -12.5, "duration_s": 28},
+       {"current": -25, "duration_s": 12},
+       {"current": 12.5, "duration_s": 8},
+       {"current": 0, "duration_s": 16},
+       {"current": -12.5, "duration_s": 24},
+       {"current": -25, "duration_s": 12},
+       {"current": 12.5, "duration_s": 8},
+       {"current": 0, "duration_s": 16},
+       {"current": -12.5, "duration_s": 24},
+       {"current": -25, "duration_s": 12},
+       {"current": 12.5, "duration_s": 8},
+       {"current": 0, "duration_s": 16},
+       {"current": -12.5, "duration_s": 36},
+       {"current": -100, "duration_s": 8},
+       {"current": -62.5, "duration_s": 24},
+       {"current": 25, "duration_s": 8},
+       {"current": -25, "duration_s": 32},
+       {"current": 50, "duration_s": 8},
+       {"current": 0, "duration_s": 44}
+     ]},
+    {"kind": "rest", "duration_s": 3600}
+  ],
+  "comment": "DST = USABC Dynamic Stress Test: a 360 s cycle of 20 steps, applied here as current (percent of the peak) instead of power. Negative = discharge, positive = charge (regenerative braking). The peak step (-100) runs at c_rate C, so c_rate 1 means a 1C peak and 0.5C regen. The 3-minute 1C discharge after the charge takes the cell off 100% SOC, so the first regen pulses do not push it over v_max. Change c_rate to scale the whole profile; v_max/v_min to match the cell. No cell is named: pick it when launching."
+}

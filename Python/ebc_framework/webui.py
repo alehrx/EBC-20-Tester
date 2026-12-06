@@ -32,6 +32,7 @@ import re
 import sys
 import threading
 import time
+import shutil
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -249,7 +250,9 @@ class Controller:
 
     # ---------------- running ----------------
 
-    def start_test(self, test_value: str, cell_id, save: bool) -> None:
+    def start_test(self, test_value: str, cell_id, save: bool,
+                   parallel=1) -> None:
+        parallel = parse_parallel(parallel)
         with self._lock:
             if self.status == "running":
                 raise RuntimeError("a test is already running")
@@ -269,7 +272,7 @@ class Controller:
         chosen = cell_id or test.cell_id
         if not chosen:
             raise RuntimeError("this test does not name a cell; choose one")
-        cell = library.get(chosen)
+        cell = library.get_module(chosen, parallel)
 
         # Hand the port from the idle reader to the run.
         self._stop_idle.set()
@@ -316,6 +319,8 @@ class Controller:
                     json.dump({
                         "test": test.raw,
                         "cell": {"id": cell.id,
+                                 "base_id": cell.base_id,
+                                 "parallel": cell.parallel,
                                  "nominal_capacity_ah": cell.nominal_capacity_ah},
                         "run": {"timestamp": stamp,
                                 "backend": "serial %s" % port,
@@ -385,7 +390,8 @@ class Controller:
                 "version": 1,
                 "complete": False,
                 "test_path": test_path,
-                "cell_id": cell.id,
+                "cell_id": cell.base_id,
+                "parallel": cell.parallel,
                 "csv_path": os.path.abspath(out) if out else "",
                 "runner_state": {"stage": "not_started", "csv_elapsed_s": 0.0},
                 "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -498,6 +504,19 @@ def list_ports() -> list:
     return out
 
 
+def parse_parallel(value) -> int:
+    """Number of cells in parallel from the page: a whole number, 1-50."""
+    if value in (None, ""):
+        return 1
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("cells in parallel must be a whole number")
+    if n != int(n) or not 1 <= n <= 50:
+        raise ValueError("cells in parallel must be a whole number from 1 to 50")
+    return int(n)
+
+
 def list_cells(cells_dir: str) -> list:
     library = CellLibrary(cells_dir)
     out = []
@@ -511,7 +530,9 @@ def list_cells(cells_dir: str) -> list:
 
 def list_tests() -> list:
     out = []
-    for root, _dirs, files in os.walk(LT.TESTS_DIR):
+    for root, dirs, files in os.walk(LT.TESTS_DIR):
+        # .trash holds deleted and overwritten protocols: never list them.
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for fn in sorted(files):
             if not fn.endswith(".json"):
                 continue
@@ -562,10 +583,39 @@ def validate_definition(kind, payload):
     if test.sample_period_s <= 0:
         raise ValueError("sample_period_s must be above zero")
     known = {"charge", "discharge", "dst", "hppc", "rest", "cycle",
-             "protocol"}
+             "protocol", "sequence"}
     if test.type not in known:
         raise ValueError('unknown type "%s"; expected one of %s'
                          % (test.type, ", ".join(sorted(known))))
+    if test.type == "sequence":
+        from ebc.runner import sequence_steps
+        sequence_steps(payload)               # raises on a bad step
+
+
+def _to_trash(path: str) -> str:
+    """Copy a protocol file into config/tests/.trash before it is replaced
+    or deleted, under its name plus the time, so nothing is ever lost."""
+    trash = os.path.join(LT.TESTS_DIR, ".trash")
+    os.makedirs(trash, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    dest = os.path.join(trash, "%s_%s.json"
+                        % (stem, time.strftime("%Y%m%d_%H%M%S")))
+    shutil.copy2(path, dest)
+    return dest
+
+
+def delete_test(name: str) -> str:
+    """Move a protocol into config/tests/.trash. Returns where it went."""
+    if not SAFE_NAME.match(name or ""):
+        raise ValueError("bad protocol name")
+    full = os.path.join(LT.TESTS_DIR, name + ".json")
+    if os.path.dirname(os.path.abspath(full)) != os.path.abspath(LT.TESTS_DIR):
+        raise ValueError("bad path")
+    if not os.path.isfile(full):
+        raise ValueError("no protocol named %s" % name)
+    dest = _to_trash(full)
+    os.remove(full)
+    return dest
 
 
 def save_json_definition(kind, name, payload):
@@ -584,6 +634,8 @@ def save_json_definition(kind, name, payload):
     # Belt and braces over SAFE_NAME: the result must stay in the folder.
     if os.path.dirname(os.path.abspath(final)) != os.path.abspath(directory):
         raise ValueError("bad path")
+    if kind == "test" and os.path.exists(final):
+        _to_trash(final)                      # keep the version replaced
     tmp = final + ".%d.tmp" % os.getpid()
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -674,7 +726,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"error": "no test is running"}, 404)
                     return self._json(plan.to_dict())
                 test = TestDef.load(LT.resolve_test_path(q["test"][0]))
-                cell = CellLibrary(LT.CELLS_DIR).get(q["cell"][0])
+                cell = CellLibrary(LT.CELLS_DIR).get_module(
+                    q["cell"][0],
+                    parse_parallel((q.get("parallel") or ["1"])[0]))
                 return self._json(plan_test(test, cell).to_dict())
             if path == "/api/state":
                 since = int((parse_qs(route.query).get("since") or ["0"])[0])
@@ -707,8 +761,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if path == "/api/start":
                 self.controller.start_test(body["test"], body.get("cell"),
-                                           bool(body.get("save", True)))
+                                           bool(body.get("save", True)),
+                                           body.get("parallel", 1))
                 return self._json({"ok": True})
+            if path == "/api/plan-draft":
+                # Preview of a protocol that is still being built.
+                validate_definition("test", body["json"])
+                cell = CellLibrary(LT.CELLS_DIR).get_module(
+                    body["cell"], parse_parallel(body.get("parallel", 1)))
+                return self._json(plan_test(TestDef(body["json"]),
+                                            cell).to_dict())
+            if path == "/api/delete-test":
+                return self._json({"ok": True,
+                                   "moved_to": delete_test(body["name"])})
             if path == "/api/stop":
                 self.controller.request_stop()
                 return self._json({"ok": True})

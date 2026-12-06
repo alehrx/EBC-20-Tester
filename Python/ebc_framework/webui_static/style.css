@@ -66,12 +66,13 @@ main { padding: 20px; max-width: 1000px; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 label.full { width: 100%; }
 label.check { flex-direction: row; align-items: center; gap: 7px; color: var(--fg); }
-select, input[type=text], textarea {
+select, input[type=text], input[type=number], textarea {
   font: inherit; color: var(--fg); background: var(--bg);
   border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px;
 }
 select { min-width: 230px; }
 input[type=text] { width: 100%; }
+input[type=number] { width: 7em; }
 textarea {
   width: 100%; font-family: ui-monospace, "SF Mono", Consolas, monospace;
   font-size: 13px; line-height: 1.45; resize: vertical;
@@ -189,6 +190,59 @@ figcaption { display: flex; gap: 18px; font-size: 12px; color: var(--muted); pad
 .key::before { content: ""; display: inline-block; width: 14px; height: 2px; margin-right: 6px; vertical-align: middle; }
 .key-v::before { background: var(--v); }
 .key-i::before { background: var(--i); }
+
+/* ---- protocol builder ---- */
+.builder {
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px;
+  margin-bottom: 16px; background: var(--panel);
+}
+.builder-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 10px; }
+.builder-head b { font-size: 15px; }
+.hint-inline { font-size: 13px; color: var(--muted); }
+.builder .row { margin-bottom: 10px; }
+.builder label.full { margin-bottom: 10px; }
+.addbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 4px 0 12px; font-size: 13px; color: var(--muted); }
+.addbar .add { padding: 6px 11px; font-size: 13px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-left-width: 4px; }
+.add.k-charge { border-left-color: var(--chg); }
+.add.k-discharge { border-left-color: var(--dis); }
+.add.k-rest { border-left-color: var(--rest); }
+.bsteps { list-style: none; margin: 0 0 8px; padding: 0; counter-reset: step; }
+.bstep {
+  background: var(--bg); border: 1px solid var(--line); border-left-width: 4px;
+  border-radius: 7px; padding: 9px 12px; margin-bottom: 8px;
+}
+.bstep.k-charge { border-left-color: var(--chg); }
+.bstep.k-discharge { border-left-color: var(--dis); }
+.bstep.k-rest { border-left-color: var(--rest); }
+.bstep-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.bstep-head b { font-size: 14px; }
+.bstep-head .num { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 1.6em; }
+.bstep-head .tools { margin-left: auto; display: flex; gap: 4px; }
+.bstep-head .tools button { padding: 2px 9px; font-size: 13px; background: none; color: var(--fg); border-color: var(--line); }
+.bstep-fields { display: flex; gap: 10px; flex-wrap: wrap; }
+.bstep-fields label { font-size: 12px; }
+.bstep-fields input { width: 7em; }
+.bstep-say { font-size: 13px; color: var(--muted); margin-top: 6px; }
+.bstep-say.bad { color: var(--bad); font-weight: 600; }
+
+.plist { margin-bottom: 16px; }
+.plist .builder-head { justify-content: space-between; }
+#plist { width: 100%; border-collapse: collapse; font-size: 13px; }
+#plist th { text-align: left; font-weight: 600; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+#plist td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+#plist td.desc { color: var(--muted); }
+#plist td.acts { white-space: nowrap; text-align: right; }
+#plist td.acts button { padding: 3px 11px; font-size: 13px; margin-left: 4px; }
+#plist tr.editing td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+button.danger { background: none; color: var(--bad); border-color: var(--bad); }
+.tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; }
+.bpreview { margin-top: 6px; }
+#bchart { width: 100%; height: 170px; display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+label.inline { flex-direction: row; align-items: center; gap: 6px; }
+label.inline select { min-width: 0; padding: 3px 6px; }
+label.inline input { width: 4.5em; padding: 3px 6px; }
+.advanced { margin-top: 8px; }
+.advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 10px; }
 
 @media (max-width: 640px) {
   header { gap: 10px; }
