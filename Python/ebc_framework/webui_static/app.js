@@ -191,18 +191,6 @@ $("start").onclick = async () => {
     "This drives real current. Never leave a charging cell unattended.",
   ].join("\n");
   if (!confirm(msg)) return;
-  // Second, separate check: a wrong cell or parallel count scales every
-  // current, so the three choices are restated on their own.
-  const msg2 = [
-    "SECOND CHECK - please read again:",
-    "",
-    "Protocol:            " + t,
-    "Cell:                " + c.cell,
-    "Cells in parallel:   " + c.n + (c.n > 1 ? "   (module " + c.capacity_ah.toFixed(3) + " Ah)" : "   (single cell)"),
-    "",
-    "Is this exactly what is connected to the tester?",
-  ].join("\n");
-  if (!confirm(msg2)) return;
   samples = [];
   since = 0;
   try {
@@ -467,10 +455,16 @@ function renderPlan(plan, prog, err) {
   $("pnotes").innerHTML = plan.notes.map((n) => "<li>" + esc(n) + "</li>").join("");
 }
 
-function drawPlanChart(plan, prog, svgId = "pchart") {
+// unit "A" draws amps; "C" draws C-rate of the plan's cell (or module).
+function drawPlanChart(plan, prog, svgId = "pchart", unit = "A") {
   const W2 = 900, H2 = 170, L = 56, R = 12, T = 10, B = 24;
   const total = Math.max(plan.total_s, 1);
-  const pts = plan.points;
+  const per = unit === "C" ? 1 / plan.capacity_ah : 1;
+  const pts = plan.points.map((p) => [p[0], p[1] * per]);
+  const u = unit === "C" ? "C" : " A";
+  // Segment labels carry amps ("Discharge 2.85 A"); restate them in C.
+  const relabel = (text) => unit === "C"
+    ? text.replace(/(\d+(?:\.\d+)?) A\b/g, (m, a) => +(a * per).toFixed(2) + "C") : text;
   const is = pts.map((p) => p[1]);
   const ihi = Math.max(0, ...is), ilo = Math.min(0, ...is);
   const pad = Math.max((ihi - ilo) * 0.12, 0.05);
@@ -489,7 +483,8 @@ function drawPlanChart(plan, prog, svgId = "pchart") {
         '" stroke="currentColor" opacity=".4" stroke-dasharray="3 3"/>');
     }
     if (xb - xa > 70) {
-      const short = s.label.length > 22 ? s.label.slice(0, 21) + "…" : s.label;
+      const lab = relabel(s.label);
+      const short = lab.length > 22 ? lab.slice(0, 21) + "…" : lab;
       parts.push('<text x="' + ((xa + xb) / 2).toFixed(1) + '" y="' + (T + 12) +
         '" text-anchor="middle" font-size="10" fill="currentColor" opacity=".65">' + esc(short) + "</text>");
     }
@@ -502,9 +497,9 @@ function drawPlanChart(plan, prog, svgId = "pchart") {
   pts.forEach((p, k) => { d += (k ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(p[1]).toFixed(1); });
   parts.push('<path d="' + d + '" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".9"/>');
 
-  if (ihi > 0) parts.push(axisLabel(L - 6, y(ihi), "+" + ihi.toFixed(2) + " A", "end", "currentColor"));
-  parts.push(axisLabel(L - 6, y(0), "0 A", "end", "currentColor"));
-  if (ilo < 0) parts.push(axisLabel(L - 6, y(ilo), ilo.toFixed(2) + " A", "end", "currentColor"));
+  if (ihi > 0) parts.push(axisLabel(L - 6, y(ihi), "+" + ihi.toFixed(2) + u, "end", "currentColor"));
+  parts.push(axisLabel(L - 6, y(0), "0" + u, "end", "currentColor"));
+  if (ilo < 0) parts.push(axisLabel(L - 6, y(ilo), ilo.toFixed(2) + u, "end", "currentColor"));
   parts.push(axisLabel(L, H2 - 6, "start", "start", "currentColor"));
   parts.push(axisLabel(W2 - R, H2 - 6, (plan.exact ? "" : "≈ ") + fmtDur(total), "end", "currentColor"));
 
@@ -743,29 +738,28 @@ const DST_PROFILE = [
 
 // Fields: [key, label, input step, optional]. An empty optional voltage or
 // cutoff means "the cell's own value", exactly as the runner reads it.
-const LIMIT = ["limit_min", "Stop after (min)", 1, true];
 const PHASES = {
   cccv: { title: "Charge CC-CV", cls: "k-charge",
     make: () => ({ c_rate: 1, cutoff_c: 0.05 }),
-    fields: [["c_rate", "C-rate", 0.01], ["v_max", "V max", 0.01, true], ["cutoff_c", "Stop at current (C)", 0.01, true], LIMIT],
+    fields: [["c_rate", "C-rate", 0.01], ["v_max", "V max", 0.01, true], ["cutoff_c", "Stop at current (C)", 0.01, true]],
     say: (s) => "Charge at " + s.c_rate + "C to " + volts(s.v_max, "max") + ", then hold it until the current falls to " +
       (s.cutoff_c ? s.cutoff_c + "C" : "the cell's taper current") + limitText(s) + "." },
   cc_charge: { title: "Charge CC (no CV)", cls: "k-charge",
     make: () => ({ c_rate: 1 }),
-    fields: [["c_rate", "C-rate", 0.01], ["v_max", "V max", 0.01, true], LIMIT],
+    fields: [["c_rate", "C-rate", 0.01], ["v_max", "V max", 0.01, true]],
     say: (s) => "Charge at " + s.c_rate + "C and stop as soon as the voltage reaches " + volts(s.v_max, "max") + limitText(s) + "." },
   cc_dis: { title: "Discharge CC", cls: "k-discharge",
     make: () => ({ c_rate: 1 }),
-    fields: [["c_rate", "C-rate", 0.01], ["v_min", "V min", 0.01, true], LIMIT],
+    fields: [["c_rate", "C-rate", 0.01], ["v_min", "V min", 0.01, true]],
     say: (s) => "Discharge at " + s.c_rate + "C until " + volts(s.v_min, "min") + limitText(s) + "." },
   pulse: { title: "Pulse discharge", cls: "k-discharge",
     make: () => ({ c_rate: 1, pulse_s: 60, pulse_rest_s: 600 }),
-    fields: [["c_rate", "C-rate", 0.01], ["pulse_s", "Pulse (s)", 1], ["pulse_rest_s", "Rest between (s)", 1], ["v_min", "V min", 0.01, true], LIMIT],
+    fields: [["c_rate", "C-rate", 0.01], ["pulse_s", "Pulse (s)", 1], ["pulse_rest_s", "Rest between (s)", 1], ["v_min", "V min", 0.01, true]],
     say: (s) => s.pulse_s + " s pulses at " + s.c_rate + "C with " + s.pulse_rest_s +
       " s rest between them, until " + volts(s.v_min, "min") + limitText(s) + "." },
   dst: { title: "DST discharge", cls: "k-discharge",
     make: () => ({ c_rate: 1 }),
-    fields: [["c_rate", "Peak C-rate", 0.01], ["v_min", "V min", 0.01, true], LIMIT],
+    fields: [["c_rate", "Peak C-rate", 0.01], ["v_min", "V min", 0.01, true]],
     say: (s) => (s.builtin ? "Older built-in staircase (not the standard DST), peak " + s.c_rate + "C"
       : "DST cycle (360 s, peak " + s.c_rate + "C discharge, regen up to " + +(s.c_rate / 2).toFixed(3) + "C charge)") +
       " repeated until " + volts(s.v_min, "min") + limitText(s) + "." },
@@ -915,6 +909,10 @@ function renderBuilder() {
       '<div class="bstep-head"><span class="num">' + (i + 1) + ".</span><b>" + esc(def.title) + "</b>" +
       (s.type === "dst" && s.profile && JSON.stringify(s.profile) !== JSON.stringify(DST_PROFILE)
         ? '<span class="hint-inline">custom profile kept from the file</span>' : "") +
+      // No field for a per-phase time limit any more; one already in a
+      // file is kept, and said, rather than silently dropped.
+      (!blank(s.limit_min) ? '<span class="hint-inline">time limit of ' + s.limit_min +
+        ' min kept from the file</span>' : "") +
       '<span class="tools">' +
       '<button type="button" data-mv="-1" data-i="' + i + '" title="Move up"' + (i === 0 ? " disabled" : "") + ">↑</button>" +
       '<button type="button" data-mv="1" data-i="' + i + '" title="Move down"' + (i === BSTEPS.length - 1 ? " disabled" : "") + ">↓</button>" +
@@ -1006,7 +1004,7 @@ async function builderPreview() {
     const plan = await post("/api/plan-draft", { json: builderJson(), cell: $("bcell").value,
       parallel: Number($("bpar").value) || 1 });
     if (seq !== bpreviewSeq) return;
-    drawPlanChart(plan, null, "bchart");
+    drawPlanChart(plan, null, "bchart", "C");
     $("btotal").textContent = (plan.exact ? "Total " : "Total ≈ ") + fmtDur(plan.total_s);
     $("bnotes").innerHTML = plan.notes.map((n) => "<li>" + esc(n) + "</li>").join("");
   } catch (e) {
