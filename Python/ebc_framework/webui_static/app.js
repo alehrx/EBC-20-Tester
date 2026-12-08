@@ -93,23 +93,11 @@ async function bootstrap() {
   const savedTest = recall("test");
   if (savedTest && TESTS.some((t) => t.value === savedTest)) test.value = savedTest;
 
-  fillBase($("cellbase"), CELLS.map((c) => c.id));
+  renderCellList();
   renderProtocolList();
   fillBuilderCells();
   describeTest();
   loadPreview();
-}
-
-function fillBase(sel, names) {
-  const keep = sel.value;
-  sel.innerHTML = '<option value="">(blank template)</option>';
-  names.forEach((n) => {
-    const o = document.createElement("option");
-    o.value = n;
-    o.textContent = n;
-    sel.appendChild(o);
-  });
-  sel.value = keep;
 }
 
 // Number of cells in parallel, or 0 when the box holds no valid number.
@@ -565,17 +553,6 @@ function renderProgress(s) {
 
 /* ---------------- definition editors ---------------- */
 
-const CELL_TEMPLATE = {
-  id: "MyCell",
-  description: "",
-  chemistry: "NMC",
-  nominal_capacity_ah: 2.0,
-  nominal_voltage_v: 3.7,
-  voltage: { max_v: 4.2, min_v: 2.75, storage_v: 3.8 },
-  current: { max_charge_a: 2.0, max_discharge_a: 4.0, standard_charge_a: 1.0, standard_discharge_a: 2.0 },
-  safety: { hard_max_v: 4.25, hard_min_v: 2.7, charge_taper_a: 0.05 },
-};
-
 const TEST_TEMPLATE = {
   name: "my_test",
   type: "protocol",
@@ -587,26 +564,8 @@ const TEST_TEMPLATE = {
   charge: { protocol: "cc_cv", c_rate: 1.0, v_max: 4.2, cutoff_c: 0.05, rest_after_s: 600 },
 };
 
-$("celljson").value = JSON.stringify(CELL_TEMPLATE, null, 2);
 $("testjson").value = JSON.stringify(TEST_TEMPLATE, null, 2);
 $("testname").value = TEST_TEMPLATE.name;
-
-async function loadDefinition(kind, nameSel, nameBox, area, msg) {
-  const name = $(nameSel).value;
-  if (!name) {
-    $(area).value = JSON.stringify(kind === "cell" ? CELL_TEMPLATE : TEST_TEMPLATE, null, 2);
-    $(nameBox).value = "";
-    return;
-  }
-  try {
-    const r = await api("/api/definition?kind=" + kind + "&name=" + encodeURIComponent(name));
-    $(area).value = JSON.stringify(r.json, null, 2);
-    $(nameBox).value = name.split("/").pop();
-    setMsg(msg, "Loaded " + name + ". Change the name before saving to keep the original.", false);
-  } catch (e) {
-    setMsg(msg, e.message, true);
-  }
-}
 
 async function saveDefinition(kind, nameBox, area, msg) {
   let parsed;
@@ -1050,10 +1009,268 @@ $("testsave").onclick = async () => {
   await saveDefinition("test", "testname", "testjson", "testmsg");
 };
 
-$("cellload").onclick = () => loadDefinition("cell", "cellbase", "cellname", "celljson", "cellmsg");
-$("cellsave").onclick = () => saveDefinition("cell", "cellname", "celljson", "cellmsg");
 
 renderBuilder();
+
+/* ---------------- cells ---------------- */
+
+let EDITING_CELL = null;   // file name of the cell open in the form, or null
+let CORIG = {};            // the file as loaded, so keys the form does not show survive
+
+// Typical datasheet voltages per chemistry: [V max, V min, nominal, storage].
+const CHEM = {
+  NMC: [4.2, 2.75, 3.65, 3.8], NCA: [4.2, 2.7, 3.6, 3.7], LCO: [4.2, 3.0, 3.7, 3.8],
+  LMO: [4.2, 2.5, 3.7, 3.8], LFP: [3.65, 2.5, 3.2, 3.3], LTO: [2.8, 1.5, 2.4, 2.5],
+};
+const TESTER_MAX_CHARGE_A = 5, TESTER_MAX_DISCHARGE_A = 20;
+
+function renderCellList() {
+  const rows = ["<tr><th>Cell</th><th>Chemistry</th><th>Capacity</th><th>Window</th><th>Description</th><th></th></tr>"];
+  CELLS.forEach((c) => {
+    rows.push("<tr" + (c.file === EDITING_CELL ? ' class="editing"' : "") + "><td><b>" + esc(c.id) + "</b></td>" +
+      '<td><span class="tag">' + esc(c.chemistry || "?") + "</span></td>" +
+      '<td class="num">' + c.capacity_ah + " Ah</td>" +
+      '<td class="num">' + c.min_v + "-" + c.max_v + " V</td>" +
+      '<td class="desc">' + esc(c.description || "") + "</td>" +
+      '<td class="acts"><button type="button" class="secondary" data-cedit="' + esc(c.file) + '">Edit</button>' +
+      '<button type="button" class="danger" data-cdelete="' + esc(c.file) + '" data-cid="' + esc(c.id) + '">Delete</button></td></tr>');
+  });
+  if (!CELLS.length) rows.push('<tr><td colspan="6" class="desc">No cells yet.</td></tr>');
+  $("clist").innerHTML = rows.join("");
+}
+
+$("clist").addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.cedit) return editCell(b.dataset.cedit);
+  if (b.dataset.cdelete) {
+    const file = b.dataset.cdelete, id = b.dataset.cid;
+    if (!confirm('Delete the cell "' + id + '"?\n\nProtocols that name it, and interrupted runs on it, will no longer ' +
+        "find it. A copy is kept in config/cells/.trash.")) return;
+    try {
+      await post("/api/delete-cell", { name: file });
+      if (EDITING_CELL === file) newCell();
+      await bootstrap();
+      setMsg("cmsg", 'Deleted "' + id + '".', false);
+    } catch (err) {
+      setMsg("cmsg", err.message, true);
+    }
+  }
+});
+
+const CFIELDS = [
+  // [input id, path in the file]
+  ["c_cap", ["nominal_capacity_ah"]], ["c_vnom", ["nominal_voltage_v"]],
+  ["c_vmax", ["voltage", "max_v"]], ["c_vmin", ["voltage", "min_v"]], ["c_vsto", ["voltage", "storage_v"]],
+  ["c_imc", ["current", "max_charge_a"]], ["c_imd", ["current", "max_discharge_a"]],
+  ["c_isc", ["current", "standard_charge_a"]], ["c_isd", ["current", "standard_discharge_a"]],
+  ["c_taper", ["safety", "charge_taper_a"]], ["c_hmax", ["safety", "hard_max_v"]], ["c_hmin", ["safety", "hard_min_v"]],
+];
+// May be left empty: the loader then derives them, as noted in the box.
+const COPTIONAL = ["c_vnom", "c_vsto", "c_isc", "c_isd", "c_taper", "c_hmax", "c_hmin"];
+
+const getPath = (o, p) => p.reduce((a, k) => (a && typeof a === "object" ? a[k] : undefined), o);
+
+function fillCellForm(j) {
+  $("c_id").value = j.id || "";
+  $("c_desc").value = j.description || "";
+  const chem = String(j.chemistry || "NMC").toUpperCase();
+  $("c_chem").value = CHEM[chem] ? chem : "Other";
+  CFIELDS.forEach(([id, p]) => { const v = getPath(j, p); $(id).value = v === undefined ? "" : v; });
+  cellChanged();
+}
+
+async function editCell(file) {
+  let j;
+  try {
+    j = (await api("/api/definition?kind=cell&name=" + encodeURIComponent(file))).json;
+  } catch (e) {
+    return setMsg("cmsg", e.message, true);
+  }
+  EDITING_CELL = file;
+  CORIG = j;
+  $("ctitle").textContent = "Editing: " + (j.id || file);
+  setMsg("cmsg", "", false);
+  fillCellForm(j);
+  renderCellList();
+  $("cform").scrollIntoView({ behavior: "smooth" });
+}
+
+function newCell() {
+  EDITING_CELL = null;
+  CORIG = {};
+  $("ctitle").textContent = "New cell";
+  const [vmax, vmin, vnom, vsto] = CHEM.NMC;
+  fillCellForm({ chemistry: "NMC", nominal_voltage_v: vnom,
+    voltage: { max_v: vmax, min_v: vmin, storage_v: vsto },
+    safety: { hard_max_v: +(vmax + 0.05).toFixed(2), hard_min_v: +(vmin - 0.05).toFixed(2) } });
+  renderCellList();
+}
+
+$("cnew").onclick = () => {
+  newCell();
+  setMsg("cmsg", "", false);
+  $("cform").scrollIntoView({ behavior: "smooth" });
+};
+
+$("c_typical").onclick = () => {
+  const t = CHEM[$("c_chem").value];
+  if (!t) return setMsg("cmsg", "No typical values for this chemistry: enter them from the datasheet.", true);
+  if ($("c_vmax").value && !confirm("Replace the voltages with typical " + $("c_chem").value +
+      " values?\n\nAlways check them against the datasheet.")) return;
+  const [vmax, vmin, vnom, vsto] = t;
+  $("c_vmax").value = vmax; $("c_vmin").value = vmin; $("c_vnom").value = vnom; $("c_vsto").value = vsto;
+  $("c_hmax").value = +(vmax + 0.05).toFixed(2); $("c_hmin").value = +(vmin - 0.05).toFixed(2);
+  cellChanged();
+};
+
+const num = (id) => ($(id).value === "" ? null : Number($(id).value));
+
+// The cell as the file will hold it, built over the loaded file.
+function cellJson() {
+  const j = JSON.parse(JSON.stringify(CORIG));
+  j.id = $("c_id").value.trim();
+  j.description = $("c_desc").value.trim();
+  j.chemistry = $("c_chem").value;
+  CFIELDS.forEach(([id, p]) => {
+    let o = j;
+    p.slice(0, -1).forEach((k) => { if (typeof o[k] !== "object" || !o[k]) o[k] = {}; o = o[k]; });
+    const v = num(id), last = p[p.length - 1];
+    if (v === null) delete o[last]; else o[last] = v;
+  });
+  // A key order that reads like the datasheet.
+  const order = ["id", "description", "chemistry", "nominal_capacity_ah", "nominal_voltage_v", "voltage", "current", "safety"];
+  const out = {};
+  order.forEach((k) => { if (j[k] !== undefined) out[k] = j[k]; });
+  Object.keys(j).forEach((k) => { if (!(k in out)) out[k] = j[k]; });
+  return out;
+}
+
+// [level, text]: level "bad" blocks saving, "warn" asks first, "ok" informs.
+function cellChecks() {
+  const out = [];
+  const id = $("c_id").value.trim();
+  const v = Object.fromEntries(CFIELDS.map(([i]) => [i, num(i)]));
+  if (!id) out.push(["bad", "Give the cell an ID: it is also the file name."]);
+  else if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(id)) out.push(["bad", "The ID may hold only letters, digits, dot, dash and underscore."]);
+  else {
+    const other = CELLS.find((c) => c.id === id && c.file !== EDITING_CELL);
+    if (other) out.push(["warn", 'A cell "' + id + '" already exists: saving replaces it.']);
+  }
+  CFIELDS.forEach(([i]) => {
+    if (v[i] === null && !COPTIONAL.includes(i)) out.push(["bad", $(i).closest("label").firstChild.textContent.trim() + " is missing."]);
+    else if (v[i] !== null && !(v[i] > 0)) out.push(["bad", $(i).closest("label").firstChild.textContent.trim() + " must be above 0."]);
+  });
+  const cap = v.c_cap, vmax = v.c_vmax, vmin = v.c_vmin;
+  if (vmax !== null && vmin !== null && vmin >= vmax) out.push(["bad", "V min must be below V max."]);
+  const hmax = v.c_hmax ?? (vmax !== null ? +(vmax + 0.05).toFixed(3) : null);
+  const hmin = v.c_hmin ?? (vmin !== null ? +(vmin - 0.05).toFixed(3) : null);
+  if (hmax !== null && vmax !== null && hmax < vmax) out.push(["bad", "Hard max V must be at or above V max."]);
+  if (hmin !== null && vmin !== null && hmin > vmin) out.push(["bad", "Hard min V must be at or below V min."]);
+  if (hmax !== null && vmax !== null && hmax - vmax > 0.1) out.push(["warn", "Hard max V is " + (hmax - vmax).toFixed(2) + " V above V max: the cell could be overcharged before the emergency stop."]);
+  if (hmin !== null && vmin !== null && vmin - hmin > 0.2) out.push(["warn", "Hard min V is " + (vmin - hmin).toFixed(2) + " V below V min: the cell could be overdischarged before the emergency stop."]);
+  [["c_vnom", "Nominal voltage"], ["c_vsto", "Storage voltage"]].forEach(([i, name]) => {
+    if (v[i] !== null && vmax !== null && vmin !== null && (v[i] < vmin || v[i] > vmax)) out.push(["warn", name + " is outside V min-V max."]);
+  });
+  const t = CHEM[$("c_chem").value];
+  if (t && vmax !== null && vmax > t[0] + 0.05) out.push(["warn", "V max " + vmax + " V is above the usual " + t[0] + " V for " + $("c_chem").value + ": check the datasheet."]);
+  if (t && vmin !== null && vmin < t[1] - 0.25) out.push(["warn", "V min " + vmin + " V is below the usual " + t[1] + " V for " + $("c_chem").value + ": check the datasheet."]);
+  if (v.c_isc !== null && v.c_imc !== null && v.c_isc > v.c_imc) out.push(["warn", "Standard charge is above max charge."]);
+  if (v.c_isd !== null && v.c_imd !== null && v.c_isd > v.c_imd) out.push(["warn", "Standard discharge is above max discharge."]);
+  if (cap > 0) {
+    out.push(["ok", "1C = " + cap.toFixed(3) + " A."]);
+    if (v.c_imc > TESTER_MAX_CHARGE_A) out.push(["ok", "The tester charges at most " + TESTER_MAX_CHARGE_A + " A (" + (TESTER_MAX_CHARGE_A / cap).toFixed(2) + "C on this cell): faster charges are capped."]);
+    if (v.c_imd > TESTER_MAX_DISCHARGE_A) out.push(["ok", "The tester discharges at most " + TESTER_MAX_DISCHARGE_A + " A: faster discharges are capped."]);
+    if (v.c_taper === null) out.push(["ok", "End of CV charge left empty: " + (0.02 * cap).toFixed(3) + " A (C/50) is used."]);
+  }
+  if (v.c_hmax === null && vmax !== null) out.push(["ok", "Hard max V left empty: V max + 0.05 V is used."]);
+  if (v.c_hmin === null && vmin !== null) out.push(["ok", "Hard min V left empty: V min - 0.05 V is used."]);
+  return out;
+}
+
+function drawCellChart() {
+  const vmax = num("c_vmax"), vmin = num("c_vmin");
+  const svg = $("cchart");
+  if (vmax === null || vmin === null || !(vmax > vmin)) {
+    svg.innerHTML = '<text x="450" y="60" text-anchor="middle" fill="currentColor" opacity=".55" font-size="13">' +
+      "Enter V max and V min to see the window</text>";
+    return;
+  }
+  const hmax = num("c_hmax") ?? vmax + 0.05, hmin = num("c_hmin") ?? vmin - 0.05;
+  const lo = Math.min(hmin, vmin) - 0.25, hi = Math.max(hmax, vmax) + 0.25;
+  const W = 900, L = 10, R = 10, y0 = 36, h = 22;
+  const x = (val) => L + ((val - lo) / (hi - lo)) * (W - L - R);
+  const p = [];
+  const band = (a, b, color, op) => p.push('<rect x="' + x(a).toFixed(1) + '" y="' + y0 + '" width="' +
+    Math.max(x(b) - x(a), 0).toFixed(1) + '" height="' + h + '" fill="' + color + '" opacity="' + op + '"/>');
+  band(lo, hmin, "var(--bad)", 0.55); band(hmin, vmin, "var(--warn)", 0.45);
+  band(vmin, vmax, "var(--chg)", 0.45);
+  band(vmax, hmax, "var(--warn)", 0.45); band(hmax, hi, "var(--bad)", 0.55);
+  // Labels in rows so they never collide: normal limits just below the
+  // bar, emergency stops one row lower, nominal and storage above it.
+  const tick = (val, label, row, strong) => {
+    const xv = x(val), above = row < 0;
+    const ty = above ? y0 - 8 + (row + 1) * 14 : y0 + h + 4 + row * 15;
+    p.push('<line x1="' + xv.toFixed(1) + '" y1="' + (above ? ty + 3 : y0) + '" x2="' + xv.toFixed(1) +
+      '" y2="' + (above ? y0 + h : ty - 10) + '" stroke="currentColor" stroke-width="' + (strong ? 1.6 : 1) + '"' +
+      (strong ? "" : ' stroke-dasharray="3 2"') + ' opacity="' + (strong ? 0.9 : 0.6) + '"/>');
+    const anchor = xv < 60 ? "start" : xv > W - 60 ? "end" : "middle";
+    p.push('<text x="' + xv.toFixed(1) + '" y="' + ty + '" text-anchor="' + anchor +
+      '" font-size="11" fill="currentColor">' + esc(label) + "</text>");
+  };
+  const same = (a, b) => Math.abs(a - b) < 0.0005;
+  tick(vmin, "min " + vmin.toFixed(2) + (same(hmin, vmin) ? " = stop" : ""), 1, true);
+  tick(vmax, "max " + vmax.toFixed(2) + (same(hmax, vmax) ? " = stop" : ""), 1, true);
+  if (!same(hmin, vmin)) tick(hmin, "stop " + hmin.toFixed(2), 2, true);
+  if (!same(hmax, vmax)) tick(hmax, "stop " + hmax.toFixed(2), 2, true);
+  const vnom = num("c_vnom"), vsto = num("c_vsto");
+  if (vnom !== null) tick(vnom, "nominal " + vnom.toFixed(2), -1, false);
+  if (vsto !== null) tick(vsto, "storage " + vsto.toFixed(2),
+    vnom !== null && Math.abs(x(vsto) - x(vnom)) < 110 ? -2 : -1, false);
+  svg.innerHTML = p.join("");
+}
+
+function cellChanged() {
+  const cap = num("c_cap");
+  document.querySelectorAll(".crate").forEach((el) => {
+    const a = num(el.dataset.of);
+    el.textContent = cap > 0 && a !== null ? "= " + (a / cap).toFixed(a / cap < 0.1 ? 3 : 2) + "C" : "";
+  });
+  const checks = cellChecks();
+  $("cchecks").innerHTML = checks.map(([lvl, t]) => '<li class="' + lvl + '">' + esc(t) + "</li>").join("");
+  $("csum").textContent = cap > 0 ? cap + " Ah · 1C = " + cap.toFixed(3) + " A" : "";
+  drawCellChart();
+}
+
+document.querySelectorAll("#cform input, #cform select").forEach((el) => el.addEventListener("input", cellChanged));
+
+$("csave").onclick = async () => {
+  const checks = cellChecks();
+  const bad = checks.filter(([l]) => l === "bad");
+  if (bad.length) return setMsg("cmsg", bad[0][1], true);
+  const warn = checks.filter(([l]) => l === "warn");
+  if (warn.length && !confirm("Please check:\n\n" + warn.map(([, t]) => "- " + t).join("\n") + "\n\nSave anyway?")) return;
+  const j = cellJson();
+  const file = j.id;                      // the file is named after the cell
+  // Replacing another cell with the same id: delete its file first, so the
+  // id stays unique (the server refuses a duplicate).
+  const other = CELLS.find((c) => c.id === file && c.file !== file);
+  if (EDITING_CELL && file !== EDITING_CELL && !(other && other.file === EDITING_CELL) &&
+      !confirm('The ID changed: this saves a new cell "' + file + '" and keeps "' + EDITING_CELL + '" as it is. Continue?')) return;
+  try {
+    if (other) await post("/api/delete-cell", { name: other.file });
+    await post("/api/definition", { kind: "cell", name: file, json: j });
+    EDITING_CELL = file;
+    CORIG = j;
+    $("ctitle").textContent = "Editing: " + file;
+    await bootstrap();
+    setMsg("cmsg", 'Saved "' + file + '". It is in the Cell list on the Run tab.', false);
+  } catch (e) {
+    setMsg("cmsg", e.message, true);
+  }
+};
+
+newCell();
 
 window.addEventListener("beforeunload", (e) => {
   if (running) {

@@ -517,14 +517,32 @@ def parse_parallel(value) -> int:
     return int(n)
 
 
+def cell_files(cells_dir: str) -> dict:
+    """Cell id -> the name of the file (without .json) that defines it."""
+    out = {}
+    if not os.path.isdir(cells_dir):
+        return out
+    for fn in sorted(os.listdir(cells_dir)):
+        if fn.endswith(".json"):
+            try:
+                with open(os.path.join(cells_dir, fn), encoding="utf-8") as fh:
+                    out[str(json.load(fh).get("id"))] = fn[:-5]
+            except Exception:
+                pass
+    return out
+
+
 def list_cells(cells_dir: str) -> list:
     library = CellLibrary(cells_dir)
+    files = cell_files(cells_dir)
     out = []
     for cid in library.ids():
         c = library.get(cid)
         out.append({"id": cid, "capacity_ah": c.nominal_capacity_ah,
                     "min_v": c.min_v, "max_v": c.max_v,
-                    "chemistry": c.chemistry})
+                    "chemistry": c.chemistry,
+                    "description": c.description,
+                    "file": files.get(cid, cid)})
     return out
 
 
@@ -572,6 +590,10 @@ def validate_definition(kind, payload):
             raise ValueError("voltage.min_v must be below voltage.max_v")
         if cell.hard_min_v > cell.min_v or cell.hard_max_v < cell.max_v:
             raise ValueError("the hard limits must sit outside min_v/max_v")
+        for key in ("max_charge_a", "max_discharge_a", "standard_charge_a",
+                    "standard_discharge_a", "charge_taper_a"):
+            if getattr(cell, key) <= 0:
+                raise ValueError("%s must be above zero" % key)
         cell.safety_limits()                  # the runner builds these too
         return
 
@@ -593,9 +615,10 @@ def validate_definition(kind, payload):
 
 
 def _to_trash(path: str) -> str:
-    """Copy a protocol file into config/tests/.trash before it is replaced
-    or deleted, under its name plus the time, so nothing is ever lost."""
-    trash = os.path.join(LT.TESTS_DIR, ".trash")
+    """Copy a protocol or cell file into the .trash folder next to it before
+    it is replaced or deleted, under its name plus the time, so nothing is
+    ever lost."""
+    trash = os.path.join(os.path.dirname(path), ".trash")
     os.makedirs(trash, exist_ok=True)
     stem = os.path.splitext(os.path.basename(path))[0]
     dest = os.path.join(trash, "%s_%s.json"
@@ -604,15 +627,19 @@ def _to_trash(path: str) -> str:
     return dest
 
 
-def delete_test(name: str) -> str:
-    """Move a protocol into config/tests/.trash. Returns where it went."""
+def delete_definition(kind: str, name: str) -> str:
+    """Move a protocol or cell file into its .trash folder. Returns where."""
+    if kind not in ("cell", "test"):
+        raise ValueError('kind must be "cell" or "test"')
     if not SAFE_NAME.match(name or ""):
-        raise ValueError("bad protocol name")
-    full = os.path.join(LT.TESTS_DIR, name + ".json")
-    if os.path.dirname(os.path.abspath(full)) != os.path.abspath(LT.TESTS_DIR):
+        raise ValueError("bad name")
+    directory = LT.CELLS_DIR if kind == "cell" else LT.TESTS_DIR
+    full = os.path.join(directory, name + ".json")
+    if os.path.dirname(os.path.abspath(full)) != os.path.abspath(directory):
         raise ValueError("bad path")
     if not os.path.isfile(full):
-        raise ValueError("no protocol named %s" % name)
+        raise ValueError("no %s named %s"
+                         % ("cell" if kind == "cell" else "protocol", name))
     dest = _to_trash(full)
     os.remove(full)
     return dest
@@ -634,7 +661,14 @@ def save_json_definition(kind, name, payload):
     # Belt and braces over SAFE_NAME: the result must stay in the folder.
     if os.path.dirname(os.path.abspath(final)) != os.path.abspath(directory):
         raise ValueError("bad path")
-    if kind == "test" and os.path.exists(final):
+    if kind == "cell":
+        # Cells are found by the id inside the file, so two files with one
+        # id would make one of them silently unreachable.
+        owner = cell_files(directory).get(str(payload.get("id")))
+        if owner is not None and owner != name:
+            raise ValueError('the cell id "%s" is already used by %s.json'
+                             % (payload.get("id"), owner))
+    if os.path.exists(final):
         _to_trash(final)                      # keep the version replaced
     tmp = final + ".%d.tmp" % os.getpid()
     try:
@@ -772,8 +806,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(plan_test(TestDef(body["json"]),
                                             cell).to_dict())
             if path == "/api/delete-test":
-                return self._json({"ok": True,
-                                   "moved_to": delete_test(body["name"])})
+                return self._json({"ok": True, "moved_to":
+                                   delete_definition("test", body["name"])})
+            if path == "/api/delete-cell":
+                return self._json({"ok": True, "moved_to":
+                                   delete_definition("cell", body["name"])})
             if path == "/api/stop":
                 self.controller.request_stop()
                 return self._json({"ok": True})

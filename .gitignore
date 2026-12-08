@@ -36,3 +36,4 @@ Python/ebc_framework/runTestWithBMSVSCode.py
 
 # Deleted / overwritten protocols from the web page (kept for recovery)
 Python/ebc_framework/config/tests/.trash/
+Python/ebc_framework/config/cells/.trash/

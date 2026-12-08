@@ -112,23 +112,107 @@
 </section>
 
 <section id="tab-cells" class="panel hidden">
-  <div class="row">
-    <label>Start from
-      <select id="cellbase"><option value="">(blank template)</option></select>
+  <section class="plist">
+    <div class="builder-head">
+      <b>Saved cells</b>
+      <button type="button" id="cnew">+ New cell</button>
+    </div>
+    <table id="clist" class="dlist"></table>
+    <p class="hint">Deleting or overwriting a cell keeps a copy in
+      <code>config/cells/.trash</code>.</p>
+  </section>
+
+  <section class="builder" id="cform">
+    <div class="builder-head">
+      <b id="ctitle">New cell</b>
+      <span class="hint-inline">Values from the datasheet of one cell. Modules in parallel are set on the Run tab.</span>
+    </div>
+
+    <h4 class="fhead">Cell</h4>
+    <div class="row">
+      <label>ID (file name)
+        <input id="c_id" type="text" placeholder="e.g. INR18650-29E">
+      </label>
+      <label>Chemistry
+        <select id="c_chem">
+          <option>NMC</option><option>NCA</option><option>LCO</option>
+          <option>LMO</option><option>LFP</option><option>LTO</option>
+          <option>Other</option>
+        </select>
+      </label>
+      <button type="button" id="c_typical" class="secondary">Fill typical voltages</button>
+    </div>
+    <label class="full">Description
+      <input id="c_desc" type="text" placeholder="Maker, model, format">
     </label>
-    <button id="cellload" class="secondary">Load</button>
-  </div>
-  <p class="hint">Saved to <code>config/cells/&lt;id&gt;.json</code>. The file
-    is validated with the same loader the runner uses, so anything that would
-    fail at launch is rejected here.</p>
-  <label class="full">File name (without .json)
-    <input id="cellname" type="text" placeholder="MyCell">
-  </label>
-  <textarea id="celljson" spellcheck="false" rows="22"></textarea>
-  <div class="row">
-    <button id="cellsave">Save cell</button>
-    <span id="cellmsg" class="msg"></span>
-  </div>
+
+    <h4 class="fhead">Capacity and voltage</h4>
+    <div class="row">
+      <label>Nominal capacity (Ah)
+        <input id="c_cap" type="number" min="0" step="0.01" data-cf>
+      </label>
+      <label>Nominal voltage (V)
+        <input id="c_vnom" type="number" min="0" step="0.01" data-cf>
+      </label>
+      <label>Charge voltage, V max
+        <input id="c_vmax" type="number" min="0" step="0.01" data-cf>
+      </label>
+      <label>Discharge cutoff, V min
+        <input id="c_vmin" type="number" min="0" step="0.01" data-cf>
+      </label>
+      <label>Storage voltage (V)
+        <input id="c_vsto" type="number" min="0" step="0.01" data-cf>
+      </label>
+    </div>
+
+    <h4 class="fhead">Currents (A)</h4>
+    <div class="row">
+      <label>Max charge
+        <input id="c_imc" type="number" min="0" step="0.01" data-cf>
+        <span class="crate" data-of="c_imc"></span>
+      </label>
+      <label>Max discharge
+        <input id="c_imd" type="number" min="0" step="0.01" data-cf>
+        <span class="crate" data-of="c_imd"></span>
+      </label>
+      <label>Standard charge
+        <input id="c_isc" type="number" min="0" step="0.01" data-cf>
+        <span class="crate" data-of="c_isc"></span>
+      </label>
+      <label>Standard discharge
+        <input id="c_isd" type="number" min="0" step="0.01" data-cf>
+        <span class="crate" data-of="c_isd"></span>
+      </label>
+      <label>End of CV charge
+        <input id="c_taper" type="number" min="0" step="0.001" data-cf>
+        <span class="crate" data-of="c_taper"></span>
+      </label>
+    </div>
+
+    <h4 class="fhead">Emergency stops</h4>
+    <div class="row">
+      <label>Hard max V
+        <input id="c_hmax" type="number" min="0" step="0.01" data-cf>
+      </label>
+      <label>Hard min V
+        <input id="c_hmin" type="number" min="0" step="0.01" data-cf>
+      </label>
+    </div>
+    <p class="hint">If the voltage ever goes past these, the run stops at
+      once. Keep them just outside V max and V min (typically 0.05 V).</p>
+
+    <section class="preview">
+      <div class="preview-head"><b>Voltage window</b><span id="csum" class="ptotal"></span></div>
+      <svg id="cchart" viewBox="0 0 900 120" preserveAspectRatio="none"
+           role="img" aria-label="Voltage window of the cell"></svg>
+      <ul id="cchecks" class="cchecks"></ul>
+    </section>
+
+    <div class="row">
+      <button type="button" id="csave">Save cell</button>
+      <span id="cmsg" class="msg"></span>
+    </div>
+  </section>
 </section>
 
 <section id="tab-tests" class="panel hidden">
@@ -137,7 +221,7 @@
       <b>Saved protocols</b>
       <button type="button" id="pnew">+ New protocol</button>
     </div>
-    <table id="plist"></table>
+    <table id="plist" class="dlist"></table>
     <p class="hint">Deleting or overwriting a protocol keeps a copy in
       <code>config/tests/.trash</code>.</p>
   </section>
